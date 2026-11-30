@@ -5,8 +5,9 @@
 # <effort> leaves the agent's own setting. Prints the agent's answer as it gives it:
 #   claude  `claude -p --output-format json`: the findings are its `structured_output`
 #   codex   its last message, JSON that holds to the schema (`codex exec --output-schema`)
-#   cursor  `agent -p --output-format json`: the findings are JSON in its `result` text (the request
-#           asks for them so; Cursor takes no schema)
+#   cursor  `agent -p --output-format stream-json`: one event a line; the first (`init`) names the
+#           model, the last (`result`) holds the findings as JSON in its text (the request asks for
+#           them so; Cursor takes no schema)
 # It runs in the head commit's files (tree.sh), only reading: Claude Code with only the tools that
 # read (Read, Grep, Glob), Codex in its read-only sandbox, Cursor in its read-only ask mode. Nothing
 # is written in the folder. Exits 2 when the agent isn't installed, 1 when the commit can't be taken
@@ -50,7 +51,7 @@ case "$agent" in
     cat "$last"
     rm -f "$last" ;;
   (cursor)
-    set -- -p --output-format json --mode ask --trust --workspace "$tree"
+    set -- -p --output-format stream-json --mode ask --trust --workspace "$tree"
     [ -n "$model" ] && set -- "$@" --model "$model"
     exec "$bin" "$@" < "$request" ;;
 esac

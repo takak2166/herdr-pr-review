@@ -13,7 +13,7 @@
 // description links to on GitHub (an ADR in another repository) are read beforehand and go into the
 // request, since the agent sees only this repository's files: what they explain needs no more.
 
-import { exec, appHome } from "herdr";
+import { exec, appHome, home, readTextFile } from "herdr";
 import * as fs from "fs/promises";
 import { cloneOf, ensureCommit } from "./code.js";
 import { gh } from "./github.js";
@@ -217,26 +217,50 @@ function jsonIn(text) {
   return null;
 }
 
-// What the agent answered, in one shape: `{ findings, cost, models }` (cost in USD when the agent
-// reports it, else null; models: the ones that answered, as the agent reports them, else the one asked
-// for). Throws with the agent's own words when it failed.
-function answerOf(agent, r, model) {
+// Codex's own model and effort, from ~/.codex/config.toml: its top-level `model` and
+// `model_reasoning_effort`, before any [section]. Each null when not set there.
+async function codexDefaults() {
+  const out = { model: null, effort: null };
+  const text = await readTextFile(`${home()}/.codex/config.toml`).catch(() => "");
+  for (const line of String(text ?? "").split("\n")) {
+    if (/^\s*\[/.test(line)) break;
+    const m = line.match(/^\s*(model|model_reasoning_effort)\s*=\s*"([^"]*)"/);
+    if (m) out[m[1] === "model" ? "model" : "effort"] = m[2];
+  }
+  return out;
+}
+
+// What the agent answered, in one shape: `{ findings, cost, models, effort }` (cost in USD when the
+// agent reports it, else null; models: the ones that answered, as the agent reports them, else the one
+// asked for, else its own setting's; effort: the one asked for, else its own setting's when known).
+// Throws with the agent's own words when it failed.
+async function answerOf(agent, r, model, effort) {
   const name = AGENTS[agent].name;
   const last = () => `${name}: ${(r.stderr.trim().split("\n").filter(Boolean).slice(-1)[0] || `exit ${r.code}`).slice(0, 200)}`;
+  if (agent === "cursor") {
+    // One event a line: `init` first (the model, as Cursor names it for people), `result` last.
+    const events = r.stdout.split("\n").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+    const init = events.find((e) => e.type === "system" && e.subtype === "init");
+    const out = [...events].reverse().find((e) => e.type === "result");
+    if (!out) throw new Error(last());
+    if (out.is_error) throw new Error(`${name}: ${String(out.result ?? out.subtype ?? "no answer").slice(0, 200)}`);
+    const found = jsonIn(String(out.result ?? ""));
+    if (!Array.isArray(found?.findings)) throw new Error(L(`${name}: 答えに findings の JSON がありません（${String(out.result ?? "").slice(0, 120)}）`, `${name}: no findings JSON in the answer (${String(out.result ?? "").slice(0, 120)})`));
+    const used = init?.model ?? model;
+    return { findings: found.findings, cost: null, models: used ? [used] : [], effort };
+  }
   let out;
   try { out = JSON.parse(r.stdout); } catch { throw new Error(last()); }
   if (agent === "codex") {
     if (r.code !== 0 || !Array.isArray(out?.findings)) throw new Error(last());
-    return { findings: out.findings, cost: null, models: model ? [model] : [] };
+    // Codex says nothing of its model while it runs: unless one was asked for, it is config.toml's.
+    const own = model && effort ? {} : await codexDefaults();
+    const used = model ?? own.model;
+    return { findings: out.findings, cost: null, models: used ? [used] : [], effort: effort ?? own.effort };
   }
   if (out.is_error) throw new Error(`${name}: ${String(out.result ?? out.subtype ?? "no answer").slice(0, 200)}`);
-  if (agent === "cursor") {
-    const found = jsonIn(String(out.result ?? ""));
-    if (!Array.isArray(found?.findings)) throw new Error(L(`${name}: 答えに findings の JSON がありません（${String(out.result ?? "").slice(0, 120)}）`, `${name}: no findings JSON in the answer (${String(out.result ?? "").slice(0, 120)})`));
-    return { findings: found.findings, cost: null, models: model ? [model] : [] };
-  }
   if (!out.structured_output) throw new Error(`${name}: ${String(out.result ?? out.subtype ?? "no answer").slice(0, 200)}`);
-  return { findings: out.structured_output.findings ?? [], cost: out.total_cost_usd ?? null, models: Object.keys(out.modelUsage ?? {}) };
+  return { findings: out.structured_output.findings ?? [], cost: out.total_cost_usd ?? null, models: Object.keys(out.modelUsage ?? {}), effort };
 }
 
 /**
@@ -264,12 +288,12 @@ export async function runResearch(pr, { body, diff, files, mine, agent = "claude
   await fs.unlink(req).catch(() => {});
   await fs.unlink(schema).catch(() => {});
   if (r.code === 2) throw new Error(L(`${spec.name} が見つかりません`, `${spec.name} not found`));
-  const answer = answerOf(agent, r, model);
+  const answer = await answerOf(agent, r, model, effort);
   const shown = (f) => files.some((x) => x.path === f.path && x.rows.some((row) => row.side === "RIGHT" && row.line === f.line));
   // Most severe first, in the agent's order within each (the sort keeps it).
   const all = answer.findings.filter((f) => mine || f.kind !== "supplement").slice(0, MAX_FINDINGS).sort((a, b) => severityRank(a) - severityRank(b));
   const findings = all.filter(shown).map((f, i) => ({ ...f, id: `${i}-${f.path}:${f.line}` }));
-  const kept = { sha: pr.sha, at: new Date().toISOString(), mine, findings, dropped: all.length - findings.length, cost: answer.cost, agent, model, effort, models: answer.models, docs: docs.map((d) => ({ url: d.url, read: !d.error })) };
+  const kept = { sha: pr.sha, at: new Date().toISOString(), mine, findings, dropped: all.length - findings.length, cost: answer.cost, agent, model, effort: answer.effort, models: answer.models, docs: docs.map((d) => ({ url: d.url, read: !d.error })) };
   await fs.writeFile(fileOf(pr), JSON.stringify(kept, null, 2));
   return kept;
 }

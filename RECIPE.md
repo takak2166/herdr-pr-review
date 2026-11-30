@@ -138,7 +138,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   otherwise a question, starting with the nits badge for a nit), where `対応不要` dismisses it. A finding with a draft made from it, or
   dismissed, folds to one row (deleting the draft brings it back). The button reads `下調べ n/m`
   (handled / all), led by the musts not yet handled (`下調べ must 2 · 0/7`): a press shows or hides the findings, Shift+press asks again. The answer is kept
-  per head commit in `data/pr-review/research/`, with the agent, the models that answered and the linked
+  per head commit in `data/pr-review/research/`, with the agent, the models that answered (as the agent names them; Cursor's from its
+  `stream-json` `init` event, Codex's from `~/.codex/config.toml` when none was asked for) and the linked
   documents (the button's tip says how many were read).
   `コピー` on a box (only where rows can hold controls: files of up to 1500 rows), `下調べをコピー` in
   the comment box opened from one, and `全部コピー` in the header copy findings as text, most severe
@@ -212,6 +213,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - Cursor's `agent -p` takes no schema and often writes a sentence before the JSON: the request asks
   for the JSON alone, and the JSON is read from the first `{` whose text up to the last `}` parses.
   `--mode ask` keeps it from writing.
+- Neither Codex nor Cursor's `json` output says which model answered. Cursor's `stream-json` does, in
+  its first event (`init`, as people read it: `Grok 4.7 500K Extra High Fast`); Codex's comes from
+  `~/.codex/config.toml` (`model`, `model_reasoning_effort`, before any section).
 - An ADR is often in another repository (the service's, linked from a deployment repository's pull
   request). Claude Code runs in this repository's files and can't open the link, so the research reads
   linked documents first; without them it asked again for reasons the ADR gives.

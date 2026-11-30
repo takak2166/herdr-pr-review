@@ -20,6 +20,9 @@ with a GitHub release. To update, see [Updating](README.md#updating).
   read out of its answer), and Ask starts any agent Herdr knows. `config.json`'s `research.<agent>`
   holds each one's model and effort (`research.model` / `effort` stay Claude Code's). The buttons
   name the agent (`Codex に聞く`).
+- Research records the model that answered when the agent was left to its own setting: Cursor's from
+  the first event of its `stream-json` output, Codex's (and its effort) from `~/.codex/config.toml`.
+  The research button's tip shows them (`Cursor · モデル: Grok 4.7 500K Extra High Fast`).
 
 ## v0.6.0 — 2026-11-27
 

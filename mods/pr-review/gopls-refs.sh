@@ -5,7 +5,8 @@
 # the repository. With `def`, prints instead where the name is defined, as one such line (nothing
 # when that is outside the repository: the standard library, a module); for an RPC's generated gRPC
 # code, the service's method that answers it comes first ("impl <service>"), then the generated
-# definition ("gen <service>"). `nth` says which of the
+# definition ("gen <service>"); for a method of an interface, its implementations ("impl"; no mocks,
+# tests or generated code), then the interface's method ("iface"). `nth` says which of the
 # name's places on the line was meant (from 1; `x := u.x()` has two). Exits 2 when gopls isn't
 # installed, 1 when it fails.
 #
@@ -68,7 +69,7 @@ if [ ! -x "$lsp" ]; then
   (cd "$(dirname "$lsp_src")" && go build -o "$lsp.part" main.go) >&2 && mv "$lsp.part" "$lsp" || { echo "gopls-lsp: could not build $lsp_src" >&2; exit 1; }
 fi
 lsock="$cache/lsp-$hash.sock"
-# lsp <def|refs> <file:line:col>: the places, one "<file>:<line>:<col>" each, as gopls' commands print them.
+# lsp <def|refs|impl> <file:line:col>: the places, one "<file>:<line>:<col>" each, as gopls' commands print them.
 lsp() { "$lsp" ask "$lsock" "$sock" "$tree" "$1" "$2"; }
 cd "$tree" || exit 1
 out=$(lsp "$mode" "$path:$at" 2>&1) || {
@@ -98,6 +99,19 @@ if [ "$mode" = def ]; then
     done
     emit "$first" "gen $svc"
     exit 0
+  fi
+  # A method of an interface (its line `<name>(` with no `func`): what runs is an implementation, so
+  # those gopls finds come first ("impl"), the interface's method after ("iface"). Mocks, tests and
+  # generated code are not what a reader is after and are left out; with none left, the interface's
+  # method alone, as usual.
+  l=$(printf '%s\n' "$first" | sed -n "s|^$tree/||p" | cut -d: -f2)
+  if [ -n "$rel" ] && [ -n "$l" ] && sed -n "${l}p" "$rel" | grep -qE "^[[:space:]]+$name\("; then
+    impls=$(lsp impl "$first" 2>/dev/null | grep -vE "^$tree/(proto/gen/|.*/mocks?/|.*mock_[^/]*\.go:|.*_mock\.go:|.*_test\.go:)")
+    if [ -n "$impls" ]; then
+      emit "$impls" "impl"
+      emit "$first" "iface"
+      exit 0
+    fi
   fi
   emit "$first" ""
   exit 0

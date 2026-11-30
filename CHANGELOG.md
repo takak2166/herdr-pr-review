@@ -10,6 +10,10 @@ with a GitHub release. To update, see [Updating](README.md#updating).
 - F12 on a call through a generated gRPC client (`u.users.GetUser(...)`) opens the method that answers
   it, in the service's `pkg/<service>/adapter/`, instead of the generated `*_grpc.pb.go`. The
   generated definition stays in the candidate bar, labelled `生成コード`.
+- F12 on a method of an interface (`s.usecase.GetUser(...)`) opens its implementation, the nearest
+  first, leaving out mocks, tests and generated code; the other implementations and the interface's
+  method stay in the candidate bar (`インターフェース`). gopls-lsp also asks gopls for
+  implementations (`textDocument/implementation`).
 
 ## v0.6.0 — 2026-11-27
 

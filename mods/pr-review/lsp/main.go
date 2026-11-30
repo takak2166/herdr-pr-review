@@ -2,9 +2,10 @@
 // fraction of a second instead of the seconds a fresh `gopls definition` / `gopls references` takes:
 // each of those starts a new session, which loads and type-checks the whole module again.
 //
-//	gopls-lsp ask <sock> <gopls-sock> <root> <def|refs> <file:line:col>
+//	gopls-lsp ask <sock> <gopls-sock> <root> <def|refs|impl> <file:line:col>
 //	gopls-lsp serve <sock> <gopls-sock>
 //
+// `impl` asks for the implementations of an interface method (or the interfaces a method implements).
 // `ask` prints the answer as gopls' own commands do, one "<file>:<line>:<col>" per place (paths
 // absolute; line and column from 1, the column in bytes). It starts the server (`serve`, on the unix
 // socket <sock>, detached) when none answers. The server keeps one LSP session per <root> -- a
@@ -46,7 +47,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 7 || os.Args[1] != "ask" {
-		fmt.Fprintln(os.Stderr, "usage: gopls-lsp ask <sock> <gopls-sock> <root> <def|refs> <file:line:col> | serve <sock> <gopls-sock>")
+		fmt.Fprintln(os.Stderr, "usage: gopls-lsp ask <sock> <gopls-sock> <root> <def|refs|impl> <file:line:col> | serve <sock> <gopls-sock>")
 		os.Exit(2)
 	}
 	lines, err := ask(os.Args[2], os.Args[3], request{Root: os.Args[4], Mode: os.Args[5], At: os.Args[6]})
@@ -188,7 +189,7 @@ func (s *server) handle(conn net.Conn) {
 // answer asks the root's session; a session whose gopls has gone (the daemon restarted) is
 // replaced and asked once more.
 func (s *server) answer(req request) ([]string, error) {
-	if req.Mode != "def" && req.Mode != "refs" {
+	if req.Mode != "def" && req.Mode != "refs" && req.Mode != "impl" {
 		return nil, fmt.Errorf("gopls-lsp: unknown mode %q", req.Mode)
 	}
 	for try := 0; ; try++ {
@@ -437,9 +438,12 @@ func (ss *session) ask(req request) ([]string, error) {
 		"position":     position{Line: line - 1, Character: utf16Col(text, col-1)},
 	}
 	method := "textDocument/definition"
-	if req.Mode == "refs" {
+	switch req.Mode {
+	case "refs":
 		method = "textDocument/references"
 		params["context"] = map[string]bool{"includeDeclaration": false}
+	case "impl":
+		method = "textDocument/implementation"
 	}
 	raw, err := ss.call(method, params)
 	if err != nil {

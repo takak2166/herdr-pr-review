@@ -167,24 +167,29 @@ async function gopls(pr, name, path, line, mode, nth) {
 // gopls-refs.sh's lines, "<path>\t<line>\t<text>\t<how>": `how` is "" for a place found directly,
 // "rpc <service>" for a call through that service's generated gRPC client (from another service),
 // "impl <service>" for the service's own method a call lands in, "gen <service>" for the generated gRPC
-// code an RPC is defined in. As `{ path, line, text, via: { kind, service } | null }`.
+// code an RPC is defined in, "impl" alone for an implementation of an interface's method, "iface" for
+// that method itself. As `{ path, line, text, via: { kind, service } | null }`.
 function placesOf(stdout) {
   return stdout.split("\n").filter(Boolean).map((l) => {
     const cols = l.split("\t");
     const how = cols.length > 3 ? cols.pop() : "";
     const [p, n, ...text] = cols;
     const [kind, service] = how.split(" ");
-    return { path: p, line: Number(n), text: text.join("\t"), via: ["rpc", "impl", "gen"].includes(kind) ? { kind, service: service ?? null } : null };
+    return { path: p, line: Number(n), text: text.join("\t"), via: ["rpc", "impl", "gen", "iface"].includes(kind) ? { kind, service: service ?? null } : null };
   }).filter((d) => d.path && d.line);
 }
 
 /** Where a Go name is defined, by type, as gopls finds it: `[{ path, line, text, via }]`, empty when
  *  that is outside the repository (the standard library, a module). One place, except for an RPC
  *  defined in a service's generated gRPC code -- the service's method that answers it comes first
- *  (`via.kind` "impl"), the generated definition after ("gen"). Throws, saying why, when gopls
+ *  (`via.kind` "impl"), the generated definition after ("gen") -- and for a method of an interface --
+ *  its implementations first ("impl", the nearest first; no mocks, tests or generated code), the
+ *  interface's method after ("iface"). Throws, saying why, when gopls
  *  can't say. `line` (from 1) is where the name is in `path`, `nth` which of its places on that line. */
 export async function goplsDefinition(pr, name, path, line, nth = 1) {
-  return placesOf((await gopls(pr, name, path, line, "def", nth)).stdout);
+  const places = placesOf((await gopls(pr, name, path, line, "def", nth)).stdout);
+  const impls = places.filter((d) => d.via?.kind === "impl" && !d.via.service).sort(byNearness(path));
+  return impls.length ? [...impls, ...places.filter((d) => d.via?.kind === "iface")] : places;
 }
 
 /** Where a Go name is used, by type, as gopls finds it (see gopls-refs.sh): `[{ path, line, text }]`

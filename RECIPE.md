@@ -78,7 +78,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   (several candidates listed above); for Go, gopls answers by type first and the word search of `git grep -p` (a function's own variables left out) is the fallback. A definition in a service's generated gRPC code
   (`proto/gen/go/<svc>/…_grpc.pb.go`) of a name that is an RPC there (`rpc Name(` in `proto/src/<svc>/`)
   opens the method that answers it instead (`func (s *Server) Name(` in `pkg/<svc>/adapter/`), the generated
-  definition listed after it as `生成コード`. Shift+F12 lists the uses at once by word (strings and comments
+  definition listed after it as `生成コード`. A method of an interface (its line `Name(` with no `func`)
+  opens its implementations (gopls' `textDocument/implementation`; mocks, tests and generated code
+  left out), the nearest first, the interface's method listed last as `インターフェース`. Shift+F12 lists the uses at once by word (strings and comments
   left out), then for Go replaces them with gopls' answer by type; when the name is an RPC
   (`rpc Name(` in `proto/src/<svc>/`), the calls through that service's generated gRPC client from
   other services (`gRPC ← <service>`) and the server method they land in (`impl`) are added. Pressing
@@ -152,7 +154,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   git objects into a cache folder, the five most recent kept), `research.js` and `research.sh` (the research: the
   request, the schema, `claude -p` in the head commit's files), `gopls-refs.sh` (gopls on that copy of the
   commit: definitions and uses, plus the gRPC bridge), `lsp/main.go` (gopls-lsp: a small server, standard
-  library only, that keeps up to three LSP sessions open through the shared gopls daemon and exits
+  library only, that keeps up to three LSP sessions open through the shared gopls daemon (definitions, uses and implementations) and exits
   after 30 idle minutes), `preview.js` (the Markdown preview: blocks with their lines, the
   comment column, Mermaid and the enlarged view), `render-mermaid.mjs` (Node: starts Chrome headless
   with a throwaway profile, drives it over the DevTools protocol, writes `<key>.svg` and `<key>.json`).
@@ -221,6 +223,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   opens, then the bar is plain again.
 - F12 on a call through a Go gRPC client opens the service's adapter method, with `生成コード` among the
   candidates.
+- F12 on a Go interface method's call (`s.usecase.X(...)`) opens its implementation, not the interface or a
+  mock.
 - Shift+F12 on a Go RPC handler lists the calls from other services with `gRPC ←`.
 - Cmd+F marks matches and Enter steps through them.
 - F12 on `u.x()` in Go opens the method of `u`'s type, not another `x` of the same name.

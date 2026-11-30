@@ -880,8 +880,8 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => {
       // Go: gopls says by type where the name is defined. Only when it can't (not installed, the
       // code doesn't load) does the search by spelling below stand in, and that is said. An RPC
-      // defined in generated gRPC code goes on to the service's method that answers it; the definition
-      // by type stays one of the candidates.
+      // defined in generated gRPC code goes on to the service's method that answers it, and a method of
+      // an interface to its implementation; the definition by type stays one of the candidates.
       let why = null;
       if (/\.go$/.test(fromPath)) {
         try {
@@ -1066,16 +1066,19 @@ export default class PrReview extends View {
         .child(div().flex_none().pr(4).text_color(t.muted).child(this.candidates.kind === "refs"
           ? `${L(`「${this.candidates.name}」の参照`, `Uses of ${this.candidates.name}`)} ${this.candidates.at + 1} / ${this.candidates.defs.length}${this.candidates.total > this.candidates.defs.length ? L(`（全 ${this.candidates.total} 件のうち近い順）`, ` (nearest of ${this.candidates.total})`) : ""} · ${this.candidates.typed ? L("型で確認済み", "checked by type") : this.candidates.checking ? L("単語で検索・gopls で型を確認中…", "by word · checking by type with gopls…") : this.candidates.unchecked ? L(`単語で検索（gopls で確かめられませんでした: ${this.candidates.why ?? "理由不明"}）`, `by word (gopls could not check: ${this.candidates.why ?? "unknown"})`) : L("単語で検索（文字列・コメントは除く）", "by word (strings and comments left out)")} · ${L("Shift+F12 で次へ", "Shift+F12 for the next")}:`
           : this.candidates.defs[0]?.via?.kind === "impl"
-            ? L(`「${this.candidates.name}」は ${this.candidates.defs[0].via.service} の RPC。呼び出しが届く実装へ移りました（生成コードの定義も選べます）:`, `${this.candidates.name} is an RPC of ${this.candidates.defs[0].via.service}: opened the method a call lands in (the generated definition is here too):`)
+            ? this.candidates.defs[0].via.service
+              ? L(`「${this.candidates.name}」は ${this.candidates.defs[0].via.service} の RPC。呼び出しが届く実装へ移りました（生成コードの定義も選べます）:`, `${this.candidates.name} is an RPC of ${this.candidates.defs[0].via.service}: opened the method a call lands in (the generated definition is here too):`)
+              : L(`「${this.candidates.name}」はインターフェースのメソッド。実装へ移りました（${this.candidates.defs.length > 2 ? "ほかの実装と" : ""}インターフェースの定義も選べます）:`, `${this.candidates.name} is an interface's method: opened its implementation (${this.candidates.defs.length > 2 ? "the other implementations and " : ""}the interface are here too):`)
             : L(`「${this.candidates.name}」の定義の候補 ${this.candidates.defs.length} 件:`, `${this.candidates.defs.length} possible definitions of ${this.candidates.name}:`)))
         // A place reached across services says how: a call from another service through the gRPC client,
-        // the service's own method the call lands in, or the generated gRPC code an RPC is defined in.
+        // the service's own method the call lands in, or the generated gRPC code an RPC is defined in;
+        // a method of an interface, its implementations and the interface's method itself.
         .children(this.candidates.defs.map((d, i) => h_flex().id(`cand-${i}`).flex_none().px(6).h(20).gap(4).items_center().rounded(4)
           .bg(i === this.candidates.at ? t.selected : t.surface).text_color(i === this.candidates.at ? t.foreground : t.muted)
           .cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip(`${d.path}:${d.line}\n${d.text}${d.via ? `\n${d.via.kind === "rpc" ? L(`${d.via.service} の gRPC クライアント経由で、別のサービスから呼んでいます`, `called from another service through ${d.via.service}'s gRPC client`) : d.via.kind === "gen" ? L(`${d.via.service} の gRPC の生成コード（RPC のインターフェース）`, `${d.via.service}'s generated gRPC code (the RPC's interface)`) : L(`${d.via.service} のサーバー側の実装（gRPC の呼び出しが届く所）`, `${d.via.service}'s server method (where a gRPC call lands)`)}` : ""}`)
+          .tooltip(`${d.path}:${d.line}\n${d.text}${d.via ? `\n${d.via.kind === "rpc" ? L(`${d.via.service} の gRPC クライアント経由で、別のサービスから呼んでいます`, `called from another service through ${d.via.service}'s gRPC client`) : d.via.kind === "gen" ? L(`${d.via.service} の gRPC の生成コード（RPC のインターフェース）`, `${d.via.service}'s generated gRPC code (the RPC's interface)`) : d.via.kind === "iface" ? L("インターフェースのメソッド（型の上での定義）", "the interface's method (the definition by type)") : !d.via.service ? L("インターフェースのメソッドの実装", "an implementation of the interface's method") : L(`${d.via.service} のサーバー側の実装（gRPC の呼び出しが届く所）`, `${d.via.service}'s server method (where a gRPC call lands)`)}` : ""}`)
           .on_click((_e, cx) => { this.pickCandidate(i, cx); cx.notify(); })
-          .when(Boolean(d.via), (el) => el.child(div().px(4).rounded(3).bg((d.via.kind === "rpc" ? t.ansi4 : d.via.kind === "gen" ? t.muted : t.ansi5) + "33").text_color(t.foreground).child(d.via.kind === "rpc" ? `gRPC ← ${/^pkg\/([^/]+)/.exec(d.path)?.[1] ?? L("別のサービス", "another service")}` : d.via.kind === "gen" ? L("生成コード", "generated") : L("実装", "impl"))))
+          .when(Boolean(d.via), (el) => el.child(div().px(4).rounded(3).bg((d.via.kind === "rpc" ? t.ansi4 : d.via.kind === "gen" || d.via.kind === "iface" ? t.muted : t.ansi5) + "33").text_color(t.foreground).child(d.via.kind === "rpc" ? `gRPC ← ${/^pkg\/([^/]+)/.exec(d.path)?.[1] ?? L("別のサービス", "another service")}` : d.via.kind === "gen" ? L("生成コード", "generated") : d.via.kind === "iface" ? L("インターフェース", "interface") : L("実装", "impl"))))
           .child(`${d.path.split("/").slice(-3).join("/")}:${d.line}`)))))
       .when(Boolean(this.codeNote), (el) => el.child(div().px(12).py(6).flex_none().text_size(12).text_color(t.blocked).child(this.codeNote)))
       .child(div().id("code-area").flex_1().min_h(0).relative().on_size_change((size) => { col.codeH = unzoom(size.height); })

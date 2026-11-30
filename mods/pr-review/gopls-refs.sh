@@ -112,7 +112,7 @@ for svc in $svcs; do
     # The generated code's own uses (its mocks) are not calls from a service.
     more=$(lsp refs "$gen:$l:$c" 2>/dev/null) && emit "$(printf '%s\n' "$more" | grep -v "^$tree/proto/gen/")" "rpc $svc"
   done
-  grep -nE "^func \([A-Za-z_]+ \*?Server\) $name\(" pkg/"$svc"/adapter/*.go 2>/dev/null | while IFS=: read -r p l _; do
+  grep -nHE "^func \([A-Za-z_]+ \*?Server\) $name\(" pkg/"$svc"/adapter/*.go 2>/dev/null | while IFS=: read -r p l _; do
     printf '%s\t%s\t%s\t%s\n' "$p" "$l" "$(sed -n "${l}p" "$p" | cut -c1-160)" "impl $svc"
   done
 done

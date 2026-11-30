@@ -3,6 +3,11 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## Unreleased
+
+- Shift+F12 on an RPC lists the service's own method again when its `pkg/<service>/adapter/` holds
+  a single file (grep left the file name out, and the place was lost).
+
 ## v0.6.0 — 2026-11-27
 
 - Research reads the documents the description links to on GitHub (an ADR in another repository:

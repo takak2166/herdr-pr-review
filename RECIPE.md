@@ -75,7 +75,10 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   Approve) after a second press; with replies it builds a pending review, adds the replies, then
   submits it (deleting the pending review if a step fails).
 - **Code view** (`Code`, Cmd+Shift+C at the same line): F12 goes to the marked name's definition
-  (several candidates listed above); for Go, gopls answers by type first and the word search of `git grep -p` (a function's own variables left out) is the fallback. Shift+F12 lists the uses at once by word (strings and comments
+  (several candidates listed above); for Go, gopls answers by type first and the word search of `git grep -p` (a function's own variables left out) is the fallback. A definition in a service's generated gRPC code
+  (`proto/gen/go/<svc>/…_grpc.pb.go`) of a name that is an RPC there (`rpc Name(` in `proto/src/<svc>/`)
+  opens the method that answers it instead (`func (s *Server) Name(` in `pkg/<svc>/adapter/`), the generated
+  definition listed after it as `生成コード`. Shift+F12 lists the uses at once by word (strings and comments
   left out), then for Go replaces them with gopls' answer by type; when the name is an RPC
   (`rpc Name(` in `proto/src/<svc>/`), the calls through that service's generated gRPC client from
   other services (`gRPC ← <service>`) and the server method they land in (`impl`) are added. Pressing
@@ -216,6 +219,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - F12 on a marked name opens its definition; Ctrl+- comes back to the diff.
 - F12 on a Go name tints the bar and shows `「name」の定義を gopls で探しています…` until the definition
   opens, then the bar is plain again.
+- F12 on a call through a Go gRPC client opens the service's adapter method, with `生成コード` among the
+  candidates.
 - Shift+F12 on a Go RPC handler lists the calls from other services with `gRPC ←`.
 - Cmd+F marks matches and Enter steps through them.
 - F12 on `u.x()` in Go opens the method of `u`'s type, not another `x` of the same name.

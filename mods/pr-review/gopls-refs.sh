@@ -3,7 +3,9 @@
 #   gopls-refs.sh <clone> <sha> <path> <line> <name> [refs|def] [nth]
 # Prints one "<path>\t<line>\t<text>\t<how>" per use (the declaration itself left out), paths relative to
 # the repository. With `def`, prints instead where the name is defined, as one such line (nothing
-# when that is outside the repository: the standard library, a module). `nth` says which of the
+# when that is outside the repository: the standard library, a module); for an RPC's generated gRPC
+# code, the service's method that answers it comes first ("impl <service>"), then the generated
+# definition ("gen <service>"). `nth` says which of the
 # name's places on the line was meant (from 1; `x := u.x()` has two). Exits 2 when gopls isn't
 # installed, 1 when it fails.
 #
@@ -82,7 +84,22 @@ emit() {
   done
 }
 if [ "$mode" = def ]; then
-  emit "$(printf '%s\n' "$out" | head -n 1)" ""
+  first=$(printf '%s\n' "$out" | head -n 1)
+  # A definition in a service's generated gRPC code (proto/gen/go/<service>/.../*_grpc.pb.go) is the
+  # client or server interface of an RPC: what answers the call is the service's own method in
+  # pkg/<service>/adapter/, tied to it only by the RPC's name (`rpc <name>(` in proto/src/<service>/).
+  # That method is printed first ("impl <service>"), the generated definition after ("gen <service>");
+  # without one there (a service laid out otherwise), the generated definition alone, as usual.
+  rel=$(printf '%s\n' "$first" | sed -n "s|^$tree/||p" | cut -d: -f1)
+  svc=$(printf '%s\n' "$rel" | sed -n 's|^proto/gen/go/\([^/]*\)/.*_grpc\.pb\.go$|\1|p')
+  if [ -n "$svc" ] && grep -rqE "^[[:space:]]*rpc[[:space:]]+$name[[:space:]]*\(" "proto/src/$svc" 2>/dev/null; then
+    grep -nHE "^func \([A-Za-z_]+ \*?Server\) $name\(" pkg/"$svc"/adapter/*.go 2>/dev/null | grep -v '^[^:]*_test\.go:' | while IFS=: read -r p l _; do
+      printf '%s\t%s\t%s\t%s\n' "$p" "$l" "$(sed -n "${l}p" "$p" | cut -c1-160)" "impl $svc"
+    done
+    emit "$first" "gen $svc"
+    exit 0
+  fi
+  emit "$first" ""
   exit 0
 fi
 emit "$out" ""

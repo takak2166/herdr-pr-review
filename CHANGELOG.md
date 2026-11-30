@@ -7,6 +7,9 @@ with a GitHub release. To update, see [Updating](README.md#updating).
 
 - Shift+F12 on an RPC lists the service's own method again when its `pkg/<service>/adapter/` holds
   a single file (grep left the file name out, and the place was lost).
+- F12 on a call through a generated gRPC client (`u.users.GetUser(...)`) opens the method that answers
+  it, in the service's `pkg/<service>/adapter/`, instead of the generated `*_grpc.pb.go`. The
+  generated definition stays in the candidate bar, labelled `生成コード`.
 
 ## v0.6.0 — 2026-11-27
 

@@ -258,6 +258,8 @@ export default class PrReview extends View {
     // ones installed here as last seen, `[{ key, name, run }]`, until knownAgents() answers again.
     this.agent = load("agent", "claude");
     this.agents = load("agents", []);
+    // The model picked for each agent among config.json's `research.<agent>.models`: { cursor: "<model>" }.
+    this.models = load("models", {});
     this.lists = load("lists", { requested: [], mine: [] });
     this.totals = {};
     this.tab = load("tab", "requested");
@@ -432,6 +434,8 @@ export default class PrReview extends View {
     else if (c === "config") this.readConfig(cx);
     // `agent-codex`: research with and ask that agent.
     else if (c.startsWith("agent-")) this.setAgent(c.slice(6));
+    // `model-2`: the agent's second model in config.json's `research.<agent>.models`.
+    else if (/^model-\d+$/.test(c)) { const m = this.modelChoices()[Number(c.slice(6)) - 1]; if (m) this.setModel(m.model); }
     else if (c === "viewed" && this.current()) this.toggleViewed(this.current(), cx);
     else if (c === "split") this.setSplit(!this.split);
     else if (c === "preview") { if (previewKind(this.current())) { togglePreview(this); this.compose = null; } }
@@ -484,6 +488,25 @@ export default class PrReview extends View {
     });
   }
   setAgent(key) { this.agent = key; save("agent", key); }
+  // The models to pick from for an agent (config.json's `research.<agent>.models`), `[{ label, model }]`,
+  // and the one picked: the one kept, else the first; null when there are none to pick from.
+  modelChoices(agent = this.agent) { return this.config?.research?.[agent]?.models ?? []; }
+  pickedModel(agent = this.agent) { const all = this.modelChoices(agent); return all.find((m) => m.model === this.models[agent]) ?? all[0] ?? null; }
+  setModel(model) { this.models = { ...this.models, [this.agent]: model }; save("models", this.models); }
+  // The model and effort the agent picked researches with: the model picked among the choices, else
+  // config.json's `model`, else research.js's default.
+  researchSet() {
+    const set = researchSetting(this.agent, this.config?.research);
+    const picked = this.pickedModel();
+    return picked ? { ...set, model: picked.model } : set;
+  }
+  // How to start the agent picked for "Ask": with the model picked among the choices, when there are
+  // some and the agent takes one on its command line.
+  agentArgv() {
+    const flag = { claude: "--model", codex: "-m", cursor: "--model" }[this.agent];
+    const picked = this.pickedModel();
+    return [...this.agentOf().run, ...(flag && picked ? [flag, picked.model] : [])];
+  }
   // The agent picked: its key, its name, and how to start it (Claude Code until the list is known).
   agentOf() {
     return this.agents.find((a) => a.key === this.agent)
@@ -493,7 +516,8 @@ export default class PrReview extends View {
   // Your own tabs and questions: data/pr-review/config.json, read at start and on `config`.
   //   { "tabs": [{ "name": "Team", "query": "repo:owner/name" }],
   //     "prompts": [{ "label": "Security", "ask": "Look for ..." }],
-  //     "research": { "claude": { "model": "opus", "effort": "high" }, "codex": { "model": "...", "effort": "high" } } }
+  //     "research": { "claude": { "model": "opus", "effort": "high" }, "codex": { "effort": "high" },
+  //                   "cursor": { "models": [{ "label": "Grok", "model": "grok-4.7[reasoning_effort=xhigh]" }, "gemini-4-carbon-high"] } } }
   // A tab's query is GitHub search (`is:pr is:open` is added). With prompts of your own, they
   // replace the two the screen offers.
   readConfig(cx) {
@@ -505,7 +529,10 @@ export default class PrReview extends View {
         const prompts = (Array.isArray(c.prompts) ? c.prompts : []).filter((x) => typeof x?.label === "string" && typeof x?.ask === "string");
         // `research.<agent>`: the model and effort that agent researches with (research.js has the
         // defaults). `research.model` and `research.effort` are Claude Code's, as before there were others.
-        const pick = (x) => ({ ...(typeof x?.model === "string" ? { model: x.model } : {}), ...(typeof x?.effort === "string" ? { effort: x.effort } : {}) });
+        // `models`: the ones to pick from below the list, each a model as the agent takes it, or
+        // `{ "label": "...", "model": "..." }` to show a shorter name.
+        const choices = (x) => (Array.isArray(x?.models) ? x.models : []).map((m) => (typeof m === "string" ? { label: m, model: m } : typeof m?.model === "string" ? { label: typeof m.label === "string" ? m.label : m.model, model: m.model } : null)).filter(Boolean);
+        const pick = (x) => ({ ...(typeof x?.model === "string" ? { model: x.model } : {}), ...(typeof x?.effort === "string" ? { effort: x.effort } : {}), ...(choices(x).length ? { models: choices(x) } : {}) });
         const research = Object.fromEntries(Object.keys(AGENTS).map((k) => [k, k === "claude" ? { ...pick(c.research), ...pick(c.research?.claude) } : pick(c.research?.[k])]));
         this.config = { tabs, prompts: prompts.length ? prompts : null, research };
         this.configError = null;
@@ -1739,7 +1766,7 @@ export default class PrReview extends View {
     if (!this.detail || this.diffText == null) { this.researchError = L("PR の本文と差分を読み込んでから押してください。", "Wait until the description and the diff have loaded."); return; }
     this.researching.add(pr.url);
     this.researchError = null;
-    const job = { body: shownText(this.detail.body ?? "", 20000), diff: this.diffText, files: this.files, mine: Boolean(pr.mine), agent: this.agent, ...researchSetting(this.agent, this.config?.research) };
+    const job = { body: shownText(this.detail.body ?? "", 20000), diff: this.diffText, files: this.files, mine: Boolean(pr.mine), agent: this.agent, ...this.researchSet() };
     cx.spawn(async (cx) => {
       try {
         const r = await runResearch(pr, job);
@@ -1889,7 +1916,7 @@ export default class PrReview extends View {
       const task = L(
         `${preset.ask}\n\nPR: ${pr.url}\n題: ${pr.title}\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、GitHub への投稿（コメント・レビュー・マージ）はしないでください。まず gh pr view と gh pr diff で内容を確かめてください。`,
         `${preset.ask}\n\nPR: ${pr.url}\nTitle: ${pr.title}\n\nOnly read: don't switch branches, change files, or post to GitHub (comments, reviews, merges). Start with gh pr view and gh pr diff.`);
-      run("tab.new", { name, folder, argv: this.agentOf().run, task });
+      run("tab.new", { name, folder, argv: this.agentArgv(), task });
     });
     // Once the tab exists, the pane is shown again: nothing else may have closed it meanwhile.
     cx.timer.after(600, () => run("layout.show", { id: "review-chat" }));
@@ -1964,6 +1991,10 @@ export default class PrReview extends View {
           .tooltip(L(`下調べと「聞く」に使うエージェントを切り替える（${this.agents.map((a) => a.name).join(" → ") || "インストール済みのものを確認中"}）\n下調べは ${Object.values(AGENTS).map((x) => x.name).join("・")} でできます`, `Change the agent that researches and is asked (${this.agents.map((a) => a.name).join(" → ") || "checking what is installed"})\nResearch works with ${Object.values(AGENTS).map((x) => x.name).join(", ")}`))
           .on_click((_e, cx) => { const k = this.agents.findIndex((a) => a.key === this.agent); const next = this.agents[(k + 1) % this.agents.length]; if (next) this.setAgent(next.key); cx.notify(); })
           .child(this.agentOf().name)))
+        .when(this.modelChoices().length > 1, (el) => el.child(div().id("agent-model").cursor_pointer().hover((s) => s.text_color(t.foreground))
+          .tooltip(L(`${this.agentOf().name} のモデルを切り替える（下調べと「聞く」で使います）\n${this.modelChoices().map((m) => `${m === this.pickedModel() ? "●" : "○"} ${m.label}${m.label !== m.model ? `（${m.model}）` : ""}`).join("\n")}`, `Change ${this.agentOf().name}'s model (for research and Ask)\n${this.modelChoices().map((m) => `${m === this.pickedModel() ? "●" : "○"} ${m.label}${m.label !== m.model ? ` (${m.model})` : ""}`).join("\n")}`))
+          .on_click((_e, cx) => { const all = this.modelChoices(); this.setModel(all[(all.indexOf(this.pickedModel()) + 1) % all.length].model); cx.notify(); })
+          .child(this.pickedModel().label)))
         .child(div().id("reload").cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip(L("GitHub から取り直す", "Load again from GitHub"))
           .on_click((_e, cx) => this.readLists(cx)).child(this.loading ? L("更新中…", "Loading…") : L("更新", "Reload"))))
       .when(Boolean(this.listError || this.configError), (el) => el.child(div().mx(8).mb(6).px(12).py(8).flex_none().rounded(8).bg(t.blocked + "1f").border(1).border_color(t.blocked + "66").text_size(12).text_color(t.foreground).child([this.listError, this.configError].filter(Boolean).join("\n"))))
@@ -2038,7 +2069,7 @@ export default class PrReview extends View {
         .child(L("下調べ中", "Researching"));
     }
     if (!r) {
-      const agent = this.agentOf(), set = researchSetting(this.agent, this.config?.research);
+      const agent = this.agentOf(), set = this.researchSet();
       const how = AGENTS[this.agent]
         ? `${L("モデル", "Model")}: ${set.model ?? L(`${agent.name} の設定のまま`, `${agent.name}'s own`)}${set.effort ? `（effort ${set.effort}）` : ""}`
         : L(`${agent.name} では下調べできません。PR 一覧の下で ${Object.values(AGENTS).map((x) => x.name).join("・")} に切り替えてください。`, `${agent.name} can't research: pick ${Object.values(AGENTS).map((x) => x.name).join(", ")} below the list.`);

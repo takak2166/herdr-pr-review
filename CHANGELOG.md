@@ -23,6 +23,10 @@ with a GitHub release. To update, see [Updating](README.md#updating).
 - Research records the model that answered when the agent was left to its own setting: Cursor's from
   the first event of its `stream-json` output, Codex's (and its effort) from `~/.codex/config.toml`.
   The research button's tip shows them (`Cursor · モデル: Grok 4.7 500K Extra High Fast`).
+- An agent's model can be picked at the list's foot: `config.json`'s `research.<agent>.models` lists
+  the choices (a model as the agent takes it, or `{ "label", "model" }`); with two or more, the one
+  picked follows the agent's name and a click changes it. It is kept, and used for research and Ask
+  (`--model` / `-m`).
 
 ## v0.6.0 — 2026-11-27
 

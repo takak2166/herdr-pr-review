@@ -72,11 +72,12 @@ keys.json に新しいキーがあればマージして。
 {
   "tabs": [{ "name": "チーム", "query": "repo:owner/name" }],
   "prompts": [{ "label": "セキュリティ", "ask": "この PR のセキュリティ上の問題を探してください。" }],
-  "research": { "claude": { "model": "sonnet", "effort": "medium" }, "codex": { "effort": "high" } }
+  "research": { "claude": { "model": "sonnet", "effort": "medium" }, "codex": { "effort": "high" },
+    "cursor": { "models": [{ "label": "Grok", "model": "grok-4.7[reasoning_effort=xhigh]" }, { "label": "Gemini", "model": "gemini-4-carbon-high" }] } }
 }
 ```
 
-タブの query は GitHub の検索条件です（`is:pr is:open` が付きます）。prompts を書くと、最初から入っている 2 つの質問（レビューして・図解して）の代わりになります。`research.<エージェント>` は、そのエージェントが下調べに使うモデルと effort です。`claude`（既定は `opus` と `high`。effort は `low`・`medium`・`high`・`xhigh`・`max` のどれか。`research.model` と `research.effort` もこれまでどおり Claude Code のものとして読みます）、`codex`（既定は `~/.codex/config.toml` のもの。effort は `minimal`〜`xhigh`）、`cursor`（既定は Cursor の CLI で最後に選んだモデル。effort はなく、`grok-4.7[reasoning_effort=xhigh]` のようにモデルに含めます）。書き換えたら `pr-review.config` を実行するか、Herdr を起動し直してください。
+タブの query は GitHub の検索条件です（`is:pr is:open` が付きます）。prompts を書くと、最初から入っている 2 つの質問（レビューして・図解して）の代わりになります。`research.<エージェント>` は、そのエージェントが下調べに使うモデルと effort です。`claude`（既定は `opus` と `high`。effort は `low`・`medium`・`high`・`xhigh`・`max` のどれか。`research.model` と `research.effort` もこれまでどおり Claude Code のものとして読みます）、`codex`（既定は `~/.codex/config.toml` のもの。effort は `minimal`〜`xhigh`）、`cursor`（既定は Cursor の CLI で最後に選んだモデル。effort はなく、`grok-4.7[reasoning_effort=xhigh]` のようにモデルに含めます）。`models` に 2 つ以上並べると（モデル名か、短い名前を付けるなら `{ "label", "model" }`）、PR 一覧の下のエージェント名の横に選んでいるモデルが出て、クリックで切り替えられます。下調べと右のペインの両方で使います。書き換えたら `pr-review.config` を実行するか、Herdr を起動し直してください。
 
 ## 一覧の絞り込み
 

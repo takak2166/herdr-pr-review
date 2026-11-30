@@ -72,11 +72,12 @@ By hand: replace `mods/pr-review/` and `layouts/pr-review.json` with the new ver
 {
   "tabs": [{ "name": "Team", "query": "repo:owner/name" }],
   "prompts": [{ "label": "Security", "ask": "Look for security problems in this pull request." }],
-  "research": { "claude": { "model": "sonnet", "effort": "medium" }, "codex": { "effort": "high" } }
+  "research": { "claude": { "model": "sonnet", "effort": "medium" }, "codex": { "effort": "high" },
+    "cursor": { "models": [{ "label": "Grok", "model": "grok-4.7[reasoning_effort=xhigh]" }, { "label": "Gemini", "model": "gemini-4-carbon-high" }] } }
 }
 ```
 
-A tab's query is a GitHub search (`is:pr is:open` is added). Your prompts replace the two built-in questions (Review, Diagram). `research.<agent>` sets the model and effort that agent researches with: `claude` (default `opus` and `high`; effort `low`, `medium`, `high`, `xhigh` or `max`; `research.model` and `research.effort` still set Claude Code's), `codex` (default: `~/.codex/config.toml`'s; effort `minimal` to `xhigh`) and `cursor` (default: the model last picked in Cursor's CLI; no effort, a model such as `grok-4.7[reasoning_effort=xhigh]` carries it). Run `pr-review.config` (or restart) after editing.
+A tab's query is a GitHub search (`is:pr is:open` is added). Your prompts replace the two built-in questions (Review, Diagram). `research.<agent>` sets the model and effort that agent researches with: `claude` (default `opus` and `high`; effort `low`, `medium`, `high`, `xhigh` or `max`; `research.model` and `research.effort` still set Claude Code's), `codex` (default: `~/.codex/config.toml`'s; effort `minimal` to `xhigh`) and `cursor` (default: the model last picked in Cursor's CLI; no effort, a model such as `grok-4.7[reasoning_effort=xhigh]` carries it). With `models` listing two or more (a model, or `{ "label", "model" }` for a shorter name), the one picked shows after the agent's name at the list's foot and a click changes it; it is used for research and for the right pane. Run `pr-review.config` (or restart) after editing.
 
 ## Filtering the list
 

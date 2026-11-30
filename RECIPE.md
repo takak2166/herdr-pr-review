@@ -18,7 +18,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 1. **The list** (360px; 160–640, drag its edge, double-click for 360). Tabs `Review requests`
    (`review-requested:@me`) and `My PRs` (`author:@me`), then any from `config.json`, each with its
    count. A filter box (hint drawn behind it while empty) and the order within groups (`Updated`,
-   `Newest`, `Oldest`). A line: count, `Show/Hide N by bots`, the language switch, the agent switch, `Reload`.
+   `Newest`, `Oldest`). A line: count, `Show/Hide N by bots`, the language switch, the agent switch (and its model's, when it has a choice), `Reload`.
    The list is always split into four groups, each under a heading (bold name, a count pill, a dim
    hint): **To review** (waiting for your review), **To fix** (your pull requests, your move),
    **Waiting** (the author or a reviewer moves next), **Watching** (nothing to do for now).
@@ -56,7 +56,10 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - **Agent**: the switch at the list's foot names the agent that researches and is asked, and cycles
   through those installed here (`knownAgents()` with `installed`, kept in localStorage until it
   answers again), the pick kept too (`pr-review.agent-<key>`: `agent-codex`). Research works with
-  Claude Code, Codex and Cursor; with another, the research button's tip says to switch.
+  Claude Code, Codex and Cursor; with another, the research button's tip says to switch. With two or
+  more models in `config.json`'s `research.<agent>.models`, the one picked follows the agent's name
+  (its `label`; the tip lists them all) and a click picks the next; kept per agent
+  (`pr-review.model-<n>`), used for research and Ask (`--model`, `-m` for Codex).
 - **Lists** load every 5 minutes and on `Reload`; a 502 from GitHub's search is retried once.
 - **Groups** come from rules: your draft → Watching; your pull request with failing checks, changes
   requested or approved → To fix, else Waiting; a review request → To review (Watching for a draft or
@@ -172,7 +175,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   `knownAgents`, `spaces`, `panes`, `theme`, `settings` (font and zoom), `notify`, `nextCommand`, `appHome`,
   `readTextFile`, `home`.
 - `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys.
-- `data/pr-review/config.json` (optional): `tabs`, `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`).
+- `data/pr-review/config.json` (optional): `tabs`, `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`, `models`).
 - `data/pr-review/research/`: the research kept per pull request and head commit.
 - Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go`, `claude`, `codex` or Cursor's `agent`, and for
   Mermaid `node` (22+, for its WebSocket) and Google Chrome.
@@ -261,3 +264,5 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - `Ask <agent>` → `Review` opens a `… review` tab in the right pane, running that agent.
 - With the agent switched to Codex or Cursor, `下調べ` shows findings as with Claude Code, and the
   research kept in `data/pr-review/research/` names the agent.
+- With two models in `research.cursor.models`, a second switch follows `Cursor` at the list's foot;
+  researching with each shows that model in the research button's tip.

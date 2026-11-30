@@ -10,6 +10,12 @@
   ],
   "research": {
     "claude": { "model": "sonnet", "effort": "medium" },
-    "codex": { "effort": "high" }
+    "codex": { "effort": "high" },
+    "cursor": {
+      "models": [
+        { "label": "Grok", "model": "grok-4.7[reasoning_effort=xhigh]" },
+        { "label": "Gemini", "model": "gemini-4-carbon-high" }
+      ]
+    }
   }
 }

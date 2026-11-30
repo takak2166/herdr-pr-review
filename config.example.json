@@ -8,5 +8,8 @@
     { "label": "Diagram", "ask": "Please draw this pull request's change: a diagram of the parts and the flow involved (Mermaid or text), with a short explanation." },
     { "label": "Security", "ask": "Look for security problems in this pull request: input handling, authorization, secrets, injection." }
   ],
-  "research": { "model": "sonnet", "effort": "medium" }
+  "research": {
+    "claude": { "model": "sonnet", "effort": "medium" },
+    "codex": { "effort": "high" }
+  }
 }

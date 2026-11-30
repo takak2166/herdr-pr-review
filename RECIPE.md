@@ -5,7 +5,7 @@ your own pull requests are grouped by what to do next; one pull request's diff i
 file from a folder tree, with syntax colors and GitHub's Viewed marks; line comments and replies are
 drafted locally and submitted as one review, resolved threads folded until clicked; a code view of the head commit has go to definition
 (F12), find uses (Shift+F12; for Go by type through gopls, and across gRPC services), blame of the
-current line, search (Cmd+F) and text selection, and a second column with another file (Cmd+click); and a Claude Code session about the pull request
+current line, search (Cmd+F) and text selection, and a second column with another file (Cmd+click); and a coding agent's session (Claude Code, Codex, Cursor, …) about the pull request
 opens in a pane on the right. In English or Japanese.
 
 ![PR Review](preview.png)
@@ -18,7 +18,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 1. **The list** (360px; 160–640, drag its edge, double-click for 360). Tabs `Review requests`
    (`review-requested:@me`) and `My PRs` (`author:@me`), then any from `config.json`, each with its
    count. A filter box (hint drawn behind it while empty) and the order within groups (`Updated`,
-   `Newest`, `Oldest`). A line: count, `Show/Hide N by bots`, the language switch, `Reload`.
+   `Newest`, `Oldest`). A line: count, `Show/Hide N by bots`, the language switch, the agent switch, `Reload`.
    The list is always split into four groups, each under a heading (bold name, a count pill, a dim
    hint): **To review** (waiting for your review), **To fix** (your pull requests, your move),
    **Waiting** (the author or a reviewer moves next), **Watching** (nothing to do for now).
@@ -27,8 +27,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    whose base is in the same group sits right under it, set in 16px with a corner icon.
 2. **The pull request's bar**: title, `owner/repo #n`, author, `head → base`, `+add −del`, file
    count, status tags (dot or icon + word: Draft, Approved / Changes requested / Review required,
-   checks). Buttons `Code`, `Details`, `Ask Claude`, `Submit review` (with the draft count),
-   `Open on GitHub` (solid). `Ask Claude` opens a row of question chips and an input.
+   checks). Buttons `Code`, `Details`, `Ask <agent>` (`Ask Claude Code`), `Submit review` (with the draft count),
+   `Open on GitHub` (solid). `Ask <agent>` opens a row of question chips and an input.
 3. **The files** (250px; 160–560): `Viewed N / M` over a tree. Folders (chevron, `name/`, folded by
    a click; a folder holding one folder is joined with it), then files: a Viewed checkbox, the name,
    `Added` / `Deleted` / `Renamed`, the count of comments on it, a research badge (findings not
@@ -45,14 +45,18 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    limited Markdown: quotes, code, bold, headings, lists, shields badges); drafts in the accent color.
    The composer opens at the foot.
 5. **The side pane** (400px; 280–800) for `Details` or `Submit review`.
-6. **The Claude pane** on the right (560px; 360–1100, hidden until asked): a bar of the pull
-   requests' Claude tabs and the tab's terminal.
+6. **The agent pane** on the right (560px; 360–1100, hidden until asked): a bar of the pull
+   requests' agent tabs and the tab's terminal.
 
 ## How it behaves
 
 - **Language**: Japanese when the Mac's first preferred language is Japanese
   (`defaults read -g AppleLanguages`), else English; the switch at the list's foot cycles
   日本語 → English → Mac, kept in the mod's localStorage (`lang-ja` / `lang-en` / `lang-auto` too).
+- **Agent**: the switch at the list's foot names the agent that researches and is asked, and cycles
+  through those installed here (`knownAgents()` with `installed`, kept in localStorage until it
+  answers again), the pick kept too (`pr-review.agent-<key>`: `agent-codex`). Research works with
+  Claude Code, Codex and Cursor; with another, the research button's tip says to switch.
 - **Lists** load every 5 minutes and on `Reload`; a 502 from GitHub's search is retried once.
 - **Groups** come from rules: your draft → Watching; your pull request with failing checks, changes
   requested or approved → To fix, else Waiting; a review request → To review (Watching for a draft or
@@ -105,16 +109,19 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   A click on the diagram enlarges it over the preview at 1x to 4x (sizes that would exceed 3600px
   are not offered), dragged or scrolled about and kept 24px inside the edges; `この図にコメント`
   picks its block, `閉じる` closes it.
-- **Ask Claude**: the question chips (`Review`, `Diagram`, or yours from `config.json`) and an input.
-  The first question opens a tab `<repo>#<n> review` running `claude` in the clone (read-only
+- **Ask**: the question chips (`Review`, `Diagram`, or yours from `config.json`) and an input.
+  The first question opens a tab `<repo>#<n> review` running the agent picked (its `run` from `knownAgents()`: `claude`,
+  `codex --no-daemon`, `agent` for Cursor) in the clone (read-only
   instructions in the first message) and shows the right pane; with a session already there, the pane
-  opens on it and the question is sent into it (`hc send`, which waits for an unsent draft).
-- **Research** (`下調べ` in the header, or `pr-review.research`): Claude Code (`claude -p`, Read / Grep /
-  Glob only, model and effort from `config.json`'s `research`, default `opus` / `high`) reads the head
+  opens on it and the question is sent into it (`hc send`, which waits for an unsent draft). `pr-review.ask-<n>` asks the nth chip's question.
+- **Research** (`下調べ` in the header, or `pr-review.research`): the agent picked, only reading, with the model and effort from
+  `config.json`'s `research.<agent>` (Claude Code: `claude -p`, Read / Grep / Glob only, default `opus` /
+  `high`; Codex: `codex exec --sandbox read-only --output-schema`; Cursor: `agent -p --mode ask`; the last
+  two with their own settings by default) reads the head
   commit's files with the description, the diff and the documents the description links to on GitHub
   (`github.com/<owner>/<repo>/blob/<ref>/<path>` ending in `.md`, `.markdown`, `.mdx`, `.txt`, `.adoc` or
   `.rst`: the first five, 40000 characters each, read with `gh api` beforehand), and answers in a JSON
-  schema: findings of kind `mismatch` (code against the description, a design document or ADR, or
+  schema (Cursor takes none: the request asks for the JSON, read out of its answer's text): findings of kind `mismatch` (code against the description, a design document or ADR, or
   other code) or `unexplained` (a choice whose reason is in no comment, not in the description and not
   in a design document or ADR: one written there counts as explained; when a linked document can't be
   read, what it likely decides is not called unexplained), and on your own pull request only
@@ -131,7 +138,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   otherwise a question, starting with the nits badge for a nit), where `対応不要` dismisses it. A finding with a draft made from it, or
   dismissed, folds to one row (deleting the draft brings it back). The button reads `下調べ n/m`
   (handled / all), led by the musts not yet handled (`下調べ must 2 · 0/7`): a press shows or hides the findings, Shift+press asks again. The answer is kept
-  per head commit in `data/pr-review/research/`, with the models that answered and the linked
+  per head commit in `data/pr-review/research/`, with the agent, the models that answered and the linked
   documents (the button's tip says how many were read).
   `コピー` on a box (only where rows can hold controls: files of up to 1500 rows), `下調べをコピー` in
   the comment box opened from one, and `全部コピー` in the header copy findings as text, most severe
@@ -152,7 +159,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   (a small per-language tokenizer), `code.js` (files, definitions, uses, blame from the local clone
   with `git show` / `git grep` / `git blame`), `tree.sh` (the head commit taken out of the clone's
   git objects into a cache folder, the five most recent kept), `research.js` and `research.sh` (the research: the
-  request, the schema, `claude -p` in the head commit's files), `gopls-refs.sh` (gopls on that copy of the
+  request, the schema, the agent run headless in the head commit's files), `gopls-refs.sh` (gopls on that copy of the
   commit: definitions and uses, plus the gRPC bridge), `lsp/main.go` (gopls-lsp: a small server, standard
   library only, that keeps up to three LSP sessions open through the shared gopls daemon (definitions, uses and implementations) and exits
   after 30 idle minutes), `preview.js` (the Markdown preview: blocks with their lines, the
@@ -161,12 +168,12 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - `data/pr-review/mermaid/mermaid.min.js` (not in the repository; installed from npm) and
   `data/pr-review/mermaid/cache/` for drawn diagrams.
 - herdr: `exec`, `hc`, `run` (`layout.show` / `layout.hide`, `tab.new`, `tab.select`, `tab.close`),
-  `spaces`, `panes`, `theme`, `settings` (font and zoom), `notify`, `nextCommand`, `appHome`,
+  `knownAgents`, `spaces`, `panes`, `theme`, `settings` (font and zoom), `notify`, `nextCommand`, `appHome`,
   `readTextFile`, `home`.
 - `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys.
-- `data/pr-review/config.json` (optional): `tabs`, `prompts` and `research` (`model`, `effort`).
+- `data/pr-review/config.json` (optional): `tabs`, `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`).
 - `data/pr-review/research/`: the research kept per pull request and head commit.
-- Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go`, `claude`, and for
+- Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go`, `claude`, `codex` or Cursor's `agent`, and for
   Mermaid `node` (22+, for its WebSocket) and Google Chrome.
 
 ## Watch out
@@ -192,12 +199,19 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - An image in a flex column stretches: give its box an explicit width and height.
 - Sizes from `on_size_change` are zoomed as pointer positions are: divide them too.
 - The app's PATH may lack Go's tools: `gopls-refs.sh` borrows the login shell's PATH. So does `research.sh`, for
-  `claude`.
+  the agent.
 - The research is costly: at high effort, a run on a large repository read for about four minutes
   and took a large share of a Claude session's usage. It runs only when asked, and its answer is kept.
 - `claude -p --json-schema` puts the answer in `structured_output`; `modelUsage` names the models.
   The extracted tree is not a trusted workspace, so Claude Code ignores the repository's own
   `.claude/settings.json` permissions there (only reading tools are given anyway).
+- Codex holds to a schema only when every object is closed (`additionalProperties: false`) and every
+  field required: the schema is written so (Claude Code takes it as well). Its last message (`-o`) is
+  the answer, not what it prints along the way. Its read-only sandbox still lets it read outside the
+  folder; nothing is written.
+- Cursor's `agent -p` takes no schema and often writes a sentence before the JSON: the request asks
+  for the JSON alone, and the JSON is read from the first `{` whose text up to the last `}` parses.
+  `--mode ask` keeps it from writing.
 - An ADR is often in another repository (the service's, linked from a deployment repository's pull
   request). Claude Code runs in this repository's files and can't open the link, so the research reads
   linked documents first; without them it asked again for reasons the ADR gives.
@@ -240,4 +254,6 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - A `nit` finding shows as one folded row; a `must` one is red and counted in the header button.
 - A file with a `must` finding shows `must 1` in red in the tree; drafting it changes the badge.
 - `errors_test.go` shows under `Tests`, after `errors.go`; Next file goes from one to the other.
-- `Ask Claude` → `Review` opens a `… review` tab in the right pane.
+- `Ask <agent>` → `Review` opens a `… review` tab in the right pane, running that agent.
+- With the agent switched to Codex or Cursor, `下調べ` shows findings as with Claude Code, and the
+  research kept in `data/pr-review/research/` names the agent.

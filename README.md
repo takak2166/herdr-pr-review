@@ -7,8 +7,8 @@ A [Herdr](https://herdr.dev) layout for reviewing GitHub pull requests. [日本�
 - Line and multi-line comments and replies, drafted locally and submitted as one review; resolved threads stay folded until clicked
 - A preview of Markdown files: press a block (heading, paragraph, list item, table, quote, code) to comment on its lines; Mermaid diagrams drawn as SVG, enlarged with a click and dragged about
 - A code view of the head commit: go to definition (F12; on a gRPC call, the service's method that answers it; on an interface's method, its implementation), find uses (Shift+F12; for Go by type with gopls, across gRPC services), blame of the current line, search (Cmd+F or Ctrl+F), text selection, a second column side by side (Cmd+click a file)
-- Research: Claude Code reads the pull request first and points at code that disagrees with the description, a design document or ADR (also one the description links to in another repository), and at choices whose reason is written nowhere, each ranked must, should or nit; a click turns one into a line-comment draft (on your own pull request, a note of what to explain, or a comment ready to post pointing reviewers at what a design document or ADR explains); copy one or all, each with its file and line
-- Ask Claude Code about the pull request in a pane on the right
+- Research: a coding agent (Claude Code, Codex or Cursor) reads the pull request first and points at code that disagrees with the description, a design document or ADR (also one the description links to in another repository), and at choices whose reason is written nowhere, each ranked must, should or nit; a click turns one into a line-comment draft (on your own pull request, a note of what to explain, or a comment ready to post pointing reviewers at what a design document or ADR explains); copy one or all, each with its file and line
+- Ask a coding agent (Claude Code, Codex, Cursor or another Herdr knows) about the pull request in a pane on the right; the agent is picked at the list's foot
 - English and Japanese (follows the Mac's language; switchable)
 
 ![PR Review](preview.png)
@@ -43,7 +43,7 @@ By hand: replace `mods/pr-review/` and `layouts/pr-review.json` with the new ver
 - `gh`, logged in (lists, diffs, Viewed marks and reviews go through it)
 - A clone of each repository at `~/ghq/github.com/<owner>/<repo>` for the code view, definitions, uses and blame (the diff works without one)
 - Optional: `gopls` and `go`, to find Go definitions and uses by type (a word search is used otherwise). `go` also builds a small helper the first time (`mods/pr-review/lsp/main.go`, standard library only) that keeps gopls sessions open, so lookups after the first take well under a second
-- `claude` (Claude Code) for the right pane and the research. The research runs Opus at high effort by default and reads much of the repository: one run can take a large share of your Claude usage (see below to choose another model)
+- A coding agent for the right pane and the research: `claude` (Claude Code), `codex` (Codex) or `agent` (Cursor) for both, or another agent Herdr knows for the right pane. Claude Code researches with Opus at high effort by default, Codex and Cursor with their own settings; a run reads much of the repository and can take a large share of your usage (see below to choose another model)
 - Optional: Google Chrome, Node.js 22 or later, and a copy of Mermaid, to draw Mermaid diagrams in the Markdown preview (without them the diagram's code is shown). Mermaid is fetched once from npm; diagrams are drawn locally and sent nowhere:
 
   ```sh
@@ -72,11 +72,11 @@ By hand: replace `mods/pr-review/` and `layouts/pr-review.json` with the new ver
 {
   "tabs": [{ "name": "Team", "query": "repo:owner/name" }],
   "prompts": [{ "label": "Security", "ask": "Look for security problems in this pull request." }],
-  "research": { "model": "sonnet", "effort": "medium" }
+  "research": { "claude": { "model": "sonnet", "effort": "medium" }, "codex": { "effort": "high" } }
 }
 ```
 
-A tab's query is a GitHub search (`is:pr is:open` is added). Your prompts replace the two built-in questions (Review, Diagram). `research` sets the model and effort the research runs with (default `opus` and `high`; effort is one of `low`, `medium`, `high`, `xhigh`, `max`). Run `pr-review.config` (or restart) after editing.
+A tab's query is a GitHub search (`is:pr is:open` is added). Your prompts replace the two built-in questions (Review, Diagram). `research.<agent>` sets the model and effort that agent researches with: `claude` (default `opus` and `high`; effort `low`, `medium`, `high`, `xhigh` or `max`; `research.model` and `research.effort` still set Claude Code's), `codex` (default: `~/.codex/config.toml`'s; effort `minimal` to `xhigh`) and `cursor` (default: the model last picked in Cursor's CLI; no effort, a model such as `grok-4.7[reasoning_effort=xhigh]` carries it). Run `pr-review.config` (or restart) after editing.
 
 ## Filtering the list
 

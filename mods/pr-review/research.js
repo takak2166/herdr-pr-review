@@ -1,4 +1,4 @@
-// Research ("下調べ"): Claude Code reads a pull request before you do and points at kinds of
+// Research ("下調べ"): a coding agent (Claude Code, Codex or Cursor: AGENTS) reads a pull request before you do and points at kinds of
 // place in its diff, each as a candidate for a line comment, not as an explanation of the code:
 //   mismatch     the code disagrees with the PR's description, a design document or ADR, or
 //                another part of the code
@@ -9,10 +9,9 @@
 //                and the finding's comment is that comment, citing the document
 // The explaining is the author's to do, in code comments or comments on their own pull request:
 // on someone else's pull request a finding becomes a question to them, on your own a reminder of
-// what to explain. Claude Code runs headless in the head commit's files (research.sh) with only the
-// tools that read; the answer is kept per head commit in data/pr-review/research/. The documents the
+// what to explain. The agent runs headless in the head commit's files (research.sh), only reading; the answer is kept per head commit in data/pr-review/research/. The documents the
 // description links to on GitHub (an ADR in another repository) are read beforehand and go into the
-// request, since Claude Code sees only this repository's files: what they explain needs no more.
+// request, since the agent sees only this repository's files: what they explain needs no more.
 
 import { exec, appHome } from "herdr";
 import * as fs from "fs/promises";
@@ -20,7 +19,7 @@ import { cloneOf, ensureCommit } from "./code.js";
 import { gh } from "./github.js";
 import { L } from "./i18n.js";
 
-// How much of the diff goes into the request; Claude Code reads the files for the rest.
+// How much of the diff goes into the request; the agent reads the files for the rest.
 const MAX_DIFF = 150000;
 const MAX_BODY = 20000;
 const MAX_FINDINGS = 12;
@@ -31,12 +30,20 @@ const MAX_DOC = 40000;
 // a text document's extension; the path stops there, so "…/adr.md）" or "(…/adr.md)" leaves the
 // bracket out. A ref with a slash in it (a branch `feat/x`) is read as ref `feat`, and fails.
 const DOC_LINK = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/blob\/([^/\s]+)\/([^\s#?)>\]]+?\.(?:md|markdown|mdx|txt|adoc|rst))(?![\w.])/gi;
-// Claude Code may read for a while on a large pull request; exec allows ten minutes at most.
+// An agent may read for a while on a large pull request; exec allows ten minutes at most.
 const TIMEOUT = 600000;
-// The model and effort Claude Code reads with, unless config.json's `research` names others.
-export const RESEARCH_MODEL = "opus";
-export const RESEARCH_EFFORT = "high";
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+// The agents that can research, by their key in Herdr's table of programs (knownAgents()): each one's
+// name, the efforts it takes, and the model and effort it reads with unless config.json's
+// `research.<key>` names others (null: the agent's own setting). They answer in their own ways
+// (research.sh): Claude Code and Codex hold to the JSON schema themselves; Cursor is asked for the
+// JSON in the request and its answer is read out of its text.
+export const AGENTS = {
+  claude: { name: "Claude Code", efforts: ["low", "medium", "high", "xhigh", "max"], model: "opus", effort: "high" },
+  codex: { name: "Codex", efforts: ["minimal", "low", "medium", "high", "xhigh"], model: null, effort: null },
+  cursor: { name: "Cursor", efforts: [], model: null, effort: null },
+};
+/** The model and effort `agent` researches with: config.json's `research.<agent>` over AGENTS'. */
+export const researchSetting = (agent, research = {}) => ({ model: research[agent]?.model ?? AGENTS[agent]?.model ?? null, effort: research[agent]?.effort ?? AGENTS[agent]?.effort ?? null });
 // How much a finding matters, most first: `must` the code behaves wrongly once merged, `should` it
 // behaves but disagrees with what is written or leaves a reader to guess, `nit` nothing goes wrong
 // if it stays. The kind says what sort of place it is; this says which to read first.
@@ -45,13 +52,16 @@ const KINDS = ["mismatch", "unexplained", "supplement"];
 // A finding's place in that order; one researched before there were severities goes last.
 export const severityRank = (f) => { const k = SEVERITIES.indexOf(f.severity); return k < 0 ? SEVERITIES.length : k; };
 
+// Every object closed and every field required: Codex holds only to schemas written so.
 const SCHEMA = {
   type: "object",
+  additionalProperties: false,
   properties: {
     findings: {
       type: "array",
       items: {
         type: "object",
+        additionalProperties: false,
         properties: {
           kind: { type: "string", enum: KINDS },
           severity: { type: "string", enum: SEVERITIES },
@@ -114,12 +124,12 @@ function docsPart(docs) {
   return `\n\n${L("## PR からリンクされた文書", "## Documents the description links to")}\n${docs.map(one).join("\n\n")}`;
 }
 
-function request(pr, { body, diff, mine, docs }) {
+function request(pr, { body, diff, mine, docs, inText }) {
   const cut = diff.length > MAX_DIFF ? `${diff.slice(0, MAX_DIFF)}\n${L("…（差分の残りは省略。必要ならファイルを読んでください）", "… (the rest of the diff is left out; read the files when needed)")}` : diff;
   const linked = docsPart(docs);
   const unread = docs.some((d) => d.error);
   return L(
-    `あなたは Pull Request のレビューの下調べをします。今いるフォルダは、この PR の head のコミットのファイル一式です。Read・Grep・Glob でファイルを読めます。
+    `あなたは Pull Request のレビューの下調べをします。今いるフォルダは、この PR の head のコミットのファイル一式です。ファイルを読んだり検索したりはできますが、ファイルの変更や書き込みはしないでください。
 
 PR: ${pr.url}
 題: ${pr.title}
@@ -136,7 +146,7 @@ ${cut}
 - mismatch: コードが、PR の本文・設計書や ADR（リポジトリにあるものと、PR からリンクされたもの）・コードのほかの場所と食い違っているところ。例: 設計書の条件と実装の条件が違う、同じ値がほかの場所にもあって片方だけ変わっている、検査を通らない経路がある。
 - unexplained: 読み手が「なぜこうしたのか」と疑問に思う選択で、その理由がコードのコメントにも、PR の本文にも、設計書や ADR（リポジトリにあるものと、PR からリンクされたもの）にも書かれていないところ。例: 根拠の分からない数値、珍しい条件、消した振る舞い、回避策。${mine ? "\n- supplement: コードや PR の本文からは読み取れないが、設計書や ADR には理由や前提が書いてあるところ。レビューする人が設計書を開かなくても分かるよう、セルフコメントで補足する候補。レビューの助けになるものだけを挙げ、severity は nit にする。" : ""}
 
-設計書や ADR は、上の「PR からリンクされた文書」と、リポジトリの docs/・adr/・design.md・README・CLAUDE.md などを Grep や Glob で探して読んでください。設計書や ADR に理由が書いてあれば、それで説明は足りています。コードのコメントや PR で書き直すことを求めないでください${mine ? "（unexplained にはせず、レビューの助けになるなら supplement にする）" : ""}。${unread ? "\n\n読めなかった文書があります。その文書で決めていそうなこと（設定値・時刻・回数・方式の理由など）は、unexplained にしないでください。" : ""}
+設計書や ADR は、上の「PR からリンクされた文書」と、リポジトリの docs/・adr/・design.md・README・CLAUDE.md・AGENTS.md などを検索して読んでください。設計書や ADR に理由が書いてあれば、それで説明は足りています。コードのコメントや PR で書き直すことを求めないでください${mine ? "（unexplained にはせず、レビューの助けになるなら supplement にする）" : ""}。${unread ? "\n\n読めなかった文書があります。その文書で決めていそうなこと（設定値・時刻・回数・方式の理由など）は、unexplained にしないでください。" : ""}
 
 書かないもの: 書き方の好み、一般論の助言、コードがしていることの言い換え、すでにコメント・本文・設計書や ADR で説明されていること${mine ? "（supplement を除く）" : ""}。見つからなければ findings は空で構いません。多くても ${MAX_FINDINGS} 件、must・should・nit の順に。
 
@@ -155,8 +165,8 @@ ${cut}
       ? "mismatch と unexplained では、この PR の作者（本人）が、ここに何を書き足すべきかのメモ。「〜の理由をコードコメントで書く」「〜をセルフコメントで補足する」のように、書くべき内容を具体的に。理由そのものを推測で書かないこと。supplement では、そのまま PR に載せるセルフコメントの文面。設計書や ADR のどの節に書いてあるか（リンクされた文書なら、その URL も）と、その要点を 1〜3 文で。文書に書かれていないことを足さないこと。"
       : "作者に送る行コメントの下書き。丁寧な日本語で、質問か確認の形にする。答えを決めつけないこと。"}
 
-日本語で書いてください。`,
-    `You are researching a pull request ahead of its review. The current folder holds the files of the pull request's head commit; Read, Grep and Glob read them.
+日本語で書いてください。${inText ? `\n\n## 答え方\n答えは、次の JSON Schema に合う JSON だけにしてください。前後に文章やコードブロックの印を付けないでください。\n${JSON.stringify(SCHEMA)}` : ""}`,
+    `You are researching a pull request ahead of its review. The current folder holds the files of the pull request's head commit. Read and search them, but don't change or write any file.
 
 Pull request: ${pr.url}
 Title: ${pr.title}
@@ -173,7 +183,7 @@ Find ${mine ? "three" : "two"} kinds of place in the diff:
 - mismatch: the code disagrees with the description, a design document or ADR (in the repository, or linked from the description), or another part of the code. E.g. a condition differs from the design document's, a value also defined elsewhere changed in one place only, a path that skips a check.
 - unexplained: a choice a reader will ask "why" about whose reason is in no code comment, nor the description, nor a design document or ADR (in the repository, or linked from the description). E.g. a number with no stated origin, an unusual condition, removed behavior, a workaround.${mine ? "\n- supplement: a choice the code and the description don't explain but a design document or ADR does. A candidate for a comment of the author's own on the pull request, so reviewers needn't open the document. Only ones that help the review; severity nit." : ""}
 
-Read the documents linked from the description above, and look for design documents and ADRs in the repository with Grep and Glob (docs/, adr/, design.md, README, CLAUDE.md, ...). A reason written in a design document or ADR is explanation enough: don't ask for it again in a code comment or on the pull request${mine ? " (not unexplained; a supplement, when it helps the review)" : ""}.${unread ? "\n\nSome documents could not be read. Don't call unexplained what they are likely to decide (the reasons for settings, times, counts, approaches)." : ""}
+Read the documents linked from the description above, and search the repository for design documents and ADRs (docs/, adr/, design.md, README, CLAUDE.md, AGENTS.md, ...). A reason written in a design document or ADR is explanation enough: don't ask for it again in a code comment or on the pull request${mine ? " (not unexplained; a supplement, when it helps the review)" : ""}.${unread ? "\n\nSome documents could not be read. Don't call unexplained what they are likely to decide (the reasons for settings, times, counts, approaches)." : ""}
 
 Leave out: style preferences, general advice, restating what the code does, anything already explained in comments, the description, or a design document or ADR${mine ? " (but for supplement)" : ""}. An empty list is fine. At most ${MAX_FINDINGS}: must first, then should, then nit.
 
@@ -192,36 +202,74 @@ Apart from the kind (mismatch, unexplained${mine ? ", supplement" : ""}), say ho
       ? "for mismatch and unexplained, a note for the author (the person using this screen) on what to add here: \"explain why … in a code comment\", \"add a comment on the pull request about …\". Say what to explain; don't guess the reason. For supplement, the author's own comment, ready to post: which section of which document gives the reason (its URL, for a linked one) and the gist in one to three sentences. Add nothing the document doesn't say."
       : "a draft line comment to the author, polite, as a question or a check. Don't presume the answer."}
 
-Write in English.`);
+Write in English.${inText ? `\n\n## Your answer\nAnswer with JSON matching this JSON Schema and nothing else: no text before or after it, no code fence.\n${JSON.stringify(SCHEMA)}` : ""}`);
+}
+
+// The JSON a text answer holds: all of it, or its last object that parses (an agent may write a
+// sentence first, or put the JSON in a code block).
+function jsonIn(text) {
+  const t = text.trim();
+  try { return JSON.parse(t); } catch {}
+  const end = t.lastIndexOf("}");
+  for (let i = t.indexOf("{"); i >= 0 && i < end; i = t.indexOf("{", i + 1)) {
+    try { return JSON.parse(t.slice(i, end + 1)); } catch {}
+  }
+  return null;
+}
+
+// What the agent answered, in one shape: `{ findings, cost, models }` (cost in USD when the agent
+// reports it, else null; models: the ones that answered, as the agent reports them, else the one asked
+// for). Throws with the agent's own words when it failed.
+function answerOf(agent, r, model) {
+  const name = AGENTS[agent].name;
+  const last = () => `${name}: ${(r.stderr.trim().split("\n").filter(Boolean).slice(-1)[0] || `exit ${r.code}`).slice(0, 200)}`;
+  let out;
+  try { out = JSON.parse(r.stdout); } catch { throw new Error(last()); }
+  if (agent === "codex") {
+    if (r.code !== 0 || !Array.isArray(out?.findings)) throw new Error(last());
+    return { findings: out.findings, cost: null, models: model ? [model] : [] };
+  }
+  if (out.is_error) throw new Error(`${name}: ${String(out.result ?? out.subtype ?? "no answer").slice(0, 200)}`);
+  if (agent === "cursor") {
+    const found = jsonIn(String(out.result ?? ""));
+    if (!Array.isArray(found?.findings)) throw new Error(L(`${name}: 答えに findings の JSON がありません（${String(out.result ?? "").slice(0, 120)}）`, `${name}: no findings JSON in the answer (${String(out.result ?? "").slice(0, 120)})`));
+    return { findings: found.findings, cost: null, models: model ? [model] : [] };
+  }
+  if (!out.structured_output) throw new Error(`${name}: ${String(out.result ?? out.subtype ?? "no answer").slice(0, 200)}`);
+  return { findings: out.structured_output.findings ?? [], cost: out.total_cost_usd ?? null, models: Object.keys(out.modelUsage ?? {}) };
 }
 
 /**
- * Asks Claude Code about the pull request and keeps the answer for its head commit.
+ * Asks `agent` (a key of AGENTS) about the pull request and keeps the answer for its head commit.
  * `files` are the parsed diff's files: a finding on a line the diff doesn't show is left out
- * (counted in `dropped`). `model` and `effort` are passed to Claude Code as they are. Resolves with
- * `{ sha, at, mine, findings, dropped, cost, model, effort, models, docs }`, the findings most severe first (`models`: the models that
- * answered, as Claude Code reports them; `docs`: the linked documents, `{ url, read }` each).
+ * (counted in `dropped`). `model` and `effort` are passed to the agent as they are (null: its own
+ * setting). Resolves with `{ sha, at, mine, findings, dropped, cost, agent, model, effort, models, docs }`,
+ * the findings most severe first (`docs`: the linked documents, `{ url, read }` each).
  */
-export async function runResearch(pr, { body, diff, files, mine, model = RESEARCH_MODEL, effort = RESEARCH_EFFORT }) {
-  if (!EFFORTS.includes(effort)) throw new Error(L(`config.json の research.effort は ${EFFORTS.join(" / ")} のどれかにしてください（${effort}）`, `config.json's research.effort must be one of ${EFFORTS.join(" / ")} (${effort})`));
+export async function runResearch(pr, { body, diff, files, mine, agent = "claude", model = null, effort = null }) {
+  const spec = AGENTS[agent];
+  if (!spec) throw new Error(L(`下調べは ${Object.values(AGENTS).map((x) => x.name).join("・")} でできます（${agent} ではできません）`, `Research works with ${Object.values(AGENTS).map((x) => x.name).join(", ")} (not ${agent})`));
+  if (effort && !spec.efforts.includes(effort)) throw new Error(spec.efforts.length
+    ? L(`config.json の research.${agent}.effort は ${spec.efforts.join(" / ")} のどれかにしてください（${effort}）`, `config.json's research.${agent}.effort must be one of ${spec.efforts.join(" / ")} (${effort})`)
+    : L(`${spec.name} には effort を指定できません（config.json の research.${agent}.effort）`, `${spec.name} takes no effort (config.json's research.${agent}.effort)`));
   const clone = await cloneOf(pr);
   if (!clone) throw new Error(L(`${pr.repo} のクローンが ~/ghq/github.com にありません`, `No clone of ${pr.repo} in ~/ghq/github.com`));
   await ensureCommit(clone, pr);
   const docs = await linkedDocs(body);
   await fs.mkdir(dir(), { recursive: true });
-  const req = `${fileOf(pr)}.request.md`;
-  await fs.writeFile(req, request(pr, { body: body.slice(0, MAX_BODY), diff, mine, docs }));
-  const r = await exec("sh", [`${appHome()}/mods/pr-review/research.sh`, clone, pr.sha, req, JSON.stringify(SCHEMA), model, effort], { timeout: TIMEOUT });
+  const req = `${fileOf(pr)}.request.md`, schema = `${fileOf(pr)}.schema.json`;
+  await fs.writeFile(req, request(pr, { body: body.slice(0, MAX_BODY), diff, mine, docs, inText: agent === "cursor" }));
+  await fs.writeFile(schema, JSON.stringify(SCHEMA));
+  const r = await exec("sh", [`${appHome()}/mods/pr-review/research.sh`, agent, clone, pr.sha, req, schema, model ?? "", effort ?? ""], { timeout: TIMEOUT });
   await fs.unlink(req).catch(() => {});
-  if (r.code === 2) throw new Error(L("claude（Claude Code）が見つかりません", "claude (Claude Code) not found"));
-  let out;
-  try { out = JSON.parse(r.stdout); } catch { throw new Error(`Claude Code: ${(r.stderr.trim().split("\n").filter(Boolean).slice(-1)[0] || `exit ${r.code}`).slice(0, 200)}`); }
-  if (out.is_error || !out.structured_output) throw new Error(`Claude Code: ${String(out.result ?? out.subtype ?? "no answer").slice(0, 200)}`);
+  await fs.unlink(schema).catch(() => {});
+  if (r.code === 2) throw new Error(L(`${spec.name} が見つかりません`, `${spec.name} not found`));
+  const answer = answerOf(agent, r, model);
   const shown = (f) => files.some((x) => x.path === f.path && x.rows.some((row) => row.side === "RIGHT" && row.line === f.line));
-  // Most severe first, in Claude Code's order within each (the sort keeps it).
-  const all = (out.structured_output.findings ?? []).filter((f) => mine || f.kind !== "supplement").slice(0, MAX_FINDINGS).sort((a, b) => severityRank(a) - severityRank(b));
+  // Most severe first, in the agent's order within each (the sort keeps it).
+  const all = answer.findings.filter((f) => mine || f.kind !== "supplement").slice(0, MAX_FINDINGS).sort((a, b) => severityRank(a) - severityRank(b));
   const findings = all.filter(shown).map((f, i) => ({ ...f, id: `${i}-${f.path}:${f.line}` }));
-  const kept = { sha: pr.sha, at: new Date().toISOString(), mine, findings, dropped: all.length - findings.length, cost: out.total_cost_usd ?? null, model, effort, models: Object.keys(out.modelUsage ?? {}), docs: docs.map((d) => ({ url: d.url, read: !d.error })) };
+  const kept = { sha: pr.sha, at: new Date().toISOString(), mine, findings, dropped: all.length - findings.length, cost: answer.cost, agent, model, effort, models: answer.models, docs: docs.map((d) => ({ url: d.url, read: !d.error })) };
   await fs.writeFile(fileOf(pr), JSON.stringify(kept, null, 2));
   return kept;
 }

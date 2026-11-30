@@ -1,15 +1,15 @@
 // PR Review: open pull requests grouped by what to do next, stacked ones under the one they build
 // on; one pull request's details and diff, file by file in a tree, with GitHub's Viewed marks; line
-// comments sent as one review; a code view with definitions, uses, blame and search; and a Claude
-// Code session about the pull request beside it. The words are Japanese or English (i18n.js).
+// comments sent as one review; a code view with definitions, uses, blame and search; and a coding
+// agent's session about the pull request beside it. The words are Japanese or English (i18n.js).
 // Two roles (props.role), placed by the layout:
 //   (none)       the review screen itself
-//   "chat-head"  the bar over the terminal that opens on the right for the Claude Code session
+//   "chat-head"  the bar over the terminal that opens on the right for the agent's session
 // Reading goes through `gh`; the only thing written to GitHub is a review, when you send one.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
-import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, setShared, nextCommand, checking } from "herdr";
+import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, setShared, nextCommand, checking, knownAgents } from "herdr";
 import * as fs from "fs/promises";
 import { searchPrs, prDetail, prDiff, submitReview, slackThreads, viewedFiles, setViewed } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
@@ -17,7 +17,7 @@ import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs } from "./highlight.js";
 import { fileAt, definitions, references, goplsReferences, goplsDefinition, blameLine, wordAt } from "./code.js";
 import { previewKind, ensurePreview, togglePreview, previewPane, pickLine } from "./preview.js";
-import { readResearch, runResearch, severityRank, RESEARCH_MODEL, RESEARCH_EFFORT } from "./research.js";
+import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
 
 // The lists are asked for again this often.
 const LIST_MS = 300000;
@@ -63,12 +63,12 @@ const TAGS = [
 ];
 // A label at the start of a comment: one of the badges above, and what follows it.
 const LABEL = /^!\[(ask|imo|nits|tsubuyaki)\]\(https:\/\/img\.shields\.io\/badge\/[^)]*\)\s*/;
-// The questions "Ask Claude" offers when config.json has none of its own (`prompts`).
+// The questions "Ask" offers when config.json has none of its own (`prompts`).
 const defaultPrompts = () => [
   { label: L("レビューして", "Review"), ask: L("この PR をレビューしてください。気になる点を、重要なものから順に、該当する行と合わせて挙げてください。", "Please review this pull request. List what concerns you, most important first, each with the lines involved.") },
   { label: L("図解して", "Diagram"), ask: L("この PR の変更を図にしてください。関わる部品と処理の流れが分かる図（Mermaid かテキスト）と、短い説明をお願いします。", "Please draw this pull request's change: a diagram of the parts and the flow involved (Mermaid or text), with a short explanation.") },
 ];
-// The name of a pull request's Claude Code tab ends with this (the older Japanese ending is recognized too).
+// The name of a pull request's agent tab ends with this (the older Japanese ending is recognized too).
 const CHAT_SUFFIX = " review", OLD_CHAT_SUFFIX = " レビュー";
 const isChatTab = (name) => name.endsWith(CHAT_SUFFIX) || name.endsWith(OLD_CHAT_SUFFIX);
 // What a file with no lines in the diff says instead (diff.js marks why).
@@ -254,6 +254,10 @@ export default class PrReview extends View {
     if (this.lang !== "auto") setLang(this.lang);
     else if (!checking()) cx.spawn(async (cx) => { setLang(await macLang()); cx.notify(); });
     if (this.role !== "main") return;
+    // The coding agent that researches and is asked (a key of Herdr's programs: knownAgents()), and the
+    // ones installed here as last seen, `[{ key, name, run }]`, until knownAgents() answers again.
+    this.agent = load("agent", "claude");
+    this.agents = load("agents", []);
     this.lists = load("lists", { requested: [], mine: [] });
     this.totals = {};
     this.tab = load("tab", "requested");
@@ -296,7 +300,7 @@ export default class PrReview extends View {
     this.threads = new Map();
     // Resolved threads are folded; these (their first comments' ids) were opened.
     this.openResolved = new Set();
-    // Research (research.js): what Claude Code found for the pull request shown, whether it is drawn
+    // Research (research.js): what the agent found for the pull request shown, whether it is drawn
     // in the diff, and the findings dismissed (per pull request and head commit; a finding with a
     // draft made from it counts as drafted). Handled findings fold to one row until opened.
     this.research = null;
@@ -354,6 +358,7 @@ export default class PrReview extends View {
     if (checking()) return;
     cx.timer.every(LIST_MS, (cx) => this.readLists(cx));
     this.readConfig(cx);
+    this.readAgents(cx);
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -408,6 +413,8 @@ export default class PrReview extends View {
       if (to) this.pick(to, cx);
     } else if (c === "info" || c === "send") this.side = this.side === c ? null : c;
     else if (c === "ask") this.pressAsk();
+    // `ask-1`: asks the first of the questions "Ask" offers, as pressing it does.
+    else if (/^ask-\d+$/.test(c)) { const p = this.prompts()[Number(c.slice(4)) - 1]; if (p && this.picked) this.ask(p, cx); }
     else if (c === "sort") this.setSort(SORTS[(SORTS.findIndex((s) => s.id === this.sort) + 1) % SORTS.length].id);
     else if (c.startsWith("open-")) {
       // `open-<number>`: the loaded pull request of that number.
@@ -423,6 +430,8 @@ export default class PrReview extends View {
     else if (c.startsWith("tab-")) this.setTab(c.slice(4));
     else if (/^lang-(ja|en|auto)$/.test(c)) this.setLanguage(c.slice(5), cx);
     else if (c === "config") this.readConfig(cx);
+    // `agent-codex`: research with and ask that agent.
+    else if (c.startsWith("agent-")) this.setAgent(c.slice(6));
     else if (c === "viewed" && this.current()) this.toggleViewed(this.current(), cx);
     else if (c === "split") this.setSplit(!this.split);
     else if (c === "preview") { if (previewKind(this.current())) { togglePreview(this); this.compose = null; } }
@@ -464,9 +473,27 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => { setLang(await macLang()); cx.notify(); });
   }
 
+  // The agents installed here, as Herdr knows them (programs.json can add more).
+  readAgents(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        this.agents = (await knownAgents()).filter((a) => a.installed).map((a) => ({ key: a.key, name: a.name, run: a.run }));
+        save("agents", this.agents);
+      } catch {}
+      cx.notify();
+    });
+  }
+  setAgent(key) { this.agent = key; save("agent", key); }
+  // The agent picked: its key, its name, and how to start it (Claude Code until the list is known).
+  agentOf() {
+    return this.agents.find((a) => a.key === this.agent)
+      ?? { key: this.agent, name: AGENTS[this.agent]?.name ?? this.agent, run: this.agent === "cursor" ? ["agent"] : [this.agent] };
+  }
+
   // Your own tabs and questions: data/pr-review/config.json, read at start and on `config`.
   //   { "tabs": [{ "name": "Team", "query": "repo:owner/name" }],
-  //     "prompts": [{ "label": "Security", "ask": "Look for ..." }] }
+  //     "prompts": [{ "label": "Security", "ask": "Look for ..." }],
+  //     "research": { "claude": { "model": "opus", "effort": "high" }, "codex": { "model": "...", "effort": "high" } } }
   // A tab's query is GitHub search (`is:pr is:open` is added). With prompts of your own, they
   // replace the two the screen offers.
   readConfig(cx) {
@@ -476,8 +503,10 @@ export default class PrReview extends View {
         const c = text ? JSON.parse(text) : {};
         const tabs = (Array.isArray(c.tabs) ? c.tabs : []).filter((x) => typeof x?.name === "string" && typeof x?.query === "string" && x.query.trim());
         const prompts = (Array.isArray(c.prompts) ? c.prompts : []).filter((x) => typeof x?.label === "string" && typeof x?.ask === "string");
-        // `research`: the model and effort the research reads with (research.js has the defaults).
-        const research = { ...(typeof c.research?.model === "string" ? { model: c.research.model } : {}), ...(typeof c.research?.effort === "string" ? { effort: c.research.effort } : {}) };
+        // `research.<agent>`: the model and effort that agent researches with (research.js has the
+        // defaults). `research.model` and `research.effort` are Claude Code's, as before there were others.
+        const pick = (x) => ({ ...(typeof x?.model === "string" ? { model: x.model } : {}), ...(typeof x?.effort === "string" ? { effort: x.effort } : {}) });
+        const research = Object.fromEntries(Object.keys(AGENTS).map((k) => [k, k === "claude" ? { ...pick(c.research), ...pick(c.research?.claude) } : pick(c.research?.[k])]));
         this.config = { tabs, prompts: prompts.length ? prompts : null, research };
         this.configError = null;
       } catch (e) {
@@ -674,7 +703,7 @@ export default class PrReview extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       const still = () => this.picked?.url === pr.url;
-      // What Claude Code found earlier for this head commit, if it was asked.
+      // What the agent found earlier for this head commit, if it was asked.
       readResearch(pr).then((r) => { if (still() && r) { this.research = r; this.rebuild(); cx.notify(); } }, (e) => { if (still()) { this.researchError = String(e?.message ?? e); cx.notify(); } });
       // The details and the diff arrive separately: one failing leaves the other.
       prDetail(pr).then((detail) => {
@@ -1702,7 +1731,7 @@ export default class PrReview extends View {
 
   // ---- research (research.js) ----------------------------------------------
 
-  // Asks Claude Code about the pull request shown (again, when it was asked before). It reads for
+  // Asks the agent picked about the pull request shown (again, when it was asked before). It reads for
   // a minute or more; the answer is kept, so switching to another pull request meanwhile loses nothing.
   startResearch(cx) {
     const pr = this.picked;
@@ -1710,7 +1739,7 @@ export default class PrReview extends View {
     if (!this.detail || this.diffText == null) { this.researchError = L("PR の本文と差分を読み込んでから押してください。", "Wait until the description and the diff have loaded."); return; }
     this.researching.add(pr.url);
     this.researchError = null;
-    const job = { body: shownText(this.detail.body ?? "", 20000), diff: this.diffText, files: this.files, mine: Boolean(pr.mine), ...(this.config?.research ?? {}) };
+    const job = { body: shownText(this.detail.body ?? "", 20000), diff: this.diffText, files: this.files, mine: Boolean(pr.mine), agent: this.agent, ...researchSetting(this.agent, this.config?.research) };
     cx.spawn(async (cx) => {
       try {
         const r = await runResearch(pr, job);
@@ -1736,7 +1765,7 @@ export default class PrReview extends View {
   }
 
   // Copies findings as text, each headed by its file and line, to paste elsewhere (Slack, a chat
-  // with Claude): what it is, its title, its points and its grounds. Several are preceded by the
+  // with an agent): what it is, its title, its points and its grounds. Several are preceded by the
   // pull request, and go most severe first; a finding drafted or dismissed says so.
   copyFindings(list, cx) {
     if (!list.length) return;
@@ -1761,7 +1790,7 @@ export default class PrReview extends View {
     this.openFindings.delete(id);
   }
 
-  // A finding pressed: the comment box opens on its line with Claude Code's draft, to rewrite or drop.
+  // A finding pressed: the comment box opens on its line with the agent's draft, to rewrite or drop.
   startFinding(f) {
     this.composeNote = null;
     this.compose = { path: f.path, line: f.line, side: "RIGHT", index: null, reply: null, to: null, startLine: null, finding: f.id };
@@ -1815,18 +1844,18 @@ export default class PrReview extends View {
     });
   }
 
-  // A Claude Code session about this pull request, in a tab shown on the right.
-  // The tab of this pull request's Claude Code session, while it runs (closing the pane leaves it running).
+  // An agent's session about this pull request, in a tab shown on the right.
+  // The tab of this pull request's session, while it runs (closing the pane leaves it running).
   chatTab(pr = this.picked) {
     if (!pr) return null;
     const names = [`${pr.repoName}#${pr.number}${CHAT_SUFFIX}`, `${pr.repoName}#${pr.number}${OLD_CHAT_SUFFIX}`];
     return spaces().flatMap((sp) => sp.tabs).find((x) => names.includes(x.name)) ?? null;
   }
 
-  // The questions "Ask Claude" offers: yours from config.json, else the screen's two.
+  // The questions "Ask" offers: yours from config.json, else the screen's two.
   prompts() { return this.config?.prompts ?? defaultPrompts(); }
 
-  // "Ask Claude" shows the questions. With a session already running for this pull request, its
+  // "Ask" shows the questions. With a session already running for this pull request, its
   // pane opens again on it at the same time (closing the pane leaves the session running).
   pressAsk() {
     this.askOpen = !this.askOpen;
@@ -1860,7 +1889,7 @@ export default class PrReview extends View {
       const task = L(
         `${preset.ask}\n\nPR: ${pr.url}\n題: ${pr.title}\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、GitHub への投稿（コメント・レビュー・マージ）はしないでください。まず gh pr view と gh pr diff で内容を確かめてください。`,
         `${preset.ask}\n\nPR: ${pr.url}\nTitle: ${pr.title}\n\nOnly read: don't switch branches, change files, or post to GitHub (comments, reviews, merges). Start with gh pr view and gh pr diff.`);
-      run("tab.new", { name, folder, argv: ["claude"], task });
+      run("tab.new", { name, folder, argv: this.agentOf().run, task });
     });
     // Once the tab exists, the pane is shown again: nothing else may have closed it meanwhile.
     cx.timer.after(600, () => run("layout.show", { id: "review-chat" }));
@@ -1931,6 +1960,10 @@ export default class PrReview extends View {
           .tooltip(L("表示の言語を切り替える（日本語 → English → Mac に合わせる）", "Change the screen's language (日本語 → English → as the Mac)"))
           .on_click((_e, cx) => { this.setLanguage(({ ja: "en", en: "auto", auto: "ja" })[this.lang] ?? "auto", cx); cx.notify(); })
           .child(this.lang === "auto" ? L("言語: Mac", "Lang: Mac") : this.lang === "ja" ? "日本語" : "English"))
+        .when(this.agents.length > 1 || !this.agents.some((a) => a.key === this.agent), (el) => el.child(div().id("agent").cursor_pointer().hover((s) => s.text_color(t.foreground))
+          .tooltip(L(`下調べと「聞く」に使うエージェントを切り替える（${this.agents.map((a) => a.name).join(" → ") || "インストール済みのものを確認中"}）\n下調べは ${Object.values(AGENTS).map((x) => x.name).join("・")} でできます`, `Change the agent that researches and is asked (${this.agents.map((a) => a.name).join(" → ") || "checking what is installed"})\nResearch works with ${Object.values(AGENTS).map((x) => x.name).join(", ")}`))
+          .on_click((_e, cx) => { const k = this.agents.findIndex((a) => a.key === this.agent); const next = this.agents[(k + 1) % this.agents.length]; if (next) this.setAgent(next.key); cx.notify(); })
+          .child(this.agentOf().name)))
         .child(div().id("reload").cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip(L("GitHub から取り直す", "Load again from GitHub"))
           .on_click((_e, cx) => this.readLists(cx)).child(this.loading ? L("更新中…", "Loading…") : L("更新", "Reload"))))
       .when(Boolean(this.listError || this.configError), (el) => el.child(div().mx(8).mb(6).px(12).py(8).flex_none().rounded(8).bg(t.blocked + "1f").border(1).border_color(t.blocked + "66").text_size(12).text_color(t.foreground).child([this.listError, this.configError].filter(Boolean).join("\n"))))
@@ -1953,6 +1986,7 @@ export default class PrReview extends View {
     const drafts = this.draftsOf().length;
     const [mark, ciText, ciColor] = ciOf(pr);
     const decision = decisionOf(pr);
+    const agent = this.agentOf();
     // A status tag: a dot (or an icon) and its word, so the state never rests on color alone.
     const chip = (label, color, icon = null) => h_flex().flex_none().px(6).h(20).gap(6).items_center().rounded(R.sm).bg(color + "26").text_size(11).text_color(t.foreground)
       .child(icon ? ico(icon, 12, color) : div().size(8).flex_none().rounded(R.full).bg(color)).child(label);
@@ -1967,7 +2001,7 @@ export default class PrReview extends View {
         .child(button("b-info", L("情報", "Details"), L("本文・コミット・レビュー・チェックを見る", "Description, commits, reviews and checks"), this.side === "info", (_e, cx) => { this.side = this.side === "info" ? null : "info"; cx.notify(); }))
         .child(this.researchButton(t, button))
         .when(Boolean(this.research?.findings.length), (el) => el.child(button("b-research-copy", L("全部コピー", "Copy all"), L("下調べを全部、ファイルと行つきでコピー", "Copy every finding, with its file and line"), false, (_e, cx) => this.copyFindings(this.research.findings, cx))))
-        .child(button("b-ask", L("Claude に聞く", "Ask Claude"), this.chatTab() ? L("この PR の Claude Code の会話を右に開き、続けて聞く", "Open this pull request's Claude Code session on the right and ask on") : L("この PR について Claude Code に聞く（右に開きます）", "Ask Claude Code about this pull request (opens on the right)"), this.askOpen, (_e, cx) => { this.pressAsk(); cx.notify(); }))
+        .child(button("b-ask", L(`${agent.name} に聞く`, `Ask ${agent.name}`), this.chatTab() ? L("この PR の会話を右に開き、続けて聞く", "Open this pull request's session on the right and ask on") : L(`この PR について ${agent.name} に聞く（右に開きます。エージェントは PR 一覧の下で切り替えられます）`, `Ask ${agent.name} about this pull request (opens on the right; change the agent below the list)`), this.askOpen, (_e, cx) => { this.pressAsk(); cx.notify(); }))
         .child(button("b-send", drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
         .child(div().id("open-pr").flex_none().px(8).h(24).flex().items_center().rounded(8).bg(t.solid).text_color(t.solid_foreground).text_size(12).cursor_pointer()
           .hover((s) => s.opacity(0.85)).tooltip(pr.url).on_click(() => exec("open", [pr.url])).child(L("GitHub で開く", "Open on GitHub"))))
@@ -1985,10 +2019,10 @@ export default class PrReview extends View {
       .when(this.askOpen, (el) => el.child(h_flex().gap(6).items_center().pt(2).text_size(12)
         .children(this.prompts().map((p, i) => div().id(`ask-${i}`).flex_none().px(8).h(24).flex().items_center().rounded(8).bg(t.raised).text_color(t.foreground)
           .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(p.ask).on_click((_e, cx) => this.ask(p, cx)).child(p.label)))
-        .child(this.inputBox("ask-box", this.askInput, L("Claude に聞く（Enter で送る）", "Ask Claude (Enter sends)"), t))));
+        .child(this.inputBox("ask-box", this.askInput, L(`${agent.name} に聞く（Enter で送る）`, `Ask ${agent.name} (Enter sends)`), t))));
   }
 
-  // The header's research button. Before the research: starts it. While Claude Code reads: says so.
+  // The header's research button. Before the research: starts it. While the agent reads: says so.
   // After: how many findings are handled, and a press shows or hides them in the diff
   // (Shift+press asks again, as `pr-review.research` does).
   researchButton(t, button) {
@@ -1999,12 +2033,16 @@ export default class PrReview extends View {
       : L("食い違いと、理由が書かれていない場所", "mismatches, and choices whose reason isn't written down");
     if (this.researching.has(pr.url)) {
       return div().id("b-research").flex_none().px(8).h(24).flex().items_center().gap(6).rounded(8).text_size(12).bg(t.surface).text_color(t.muted).border(1).border_color(t.border)
-        .tooltip(L("Claude Code が PR を読んでいます（1〜数分）。ほかの PR に移っても続きます。", "Claude Code is reading the pull request (a minute or more). It goes on if you open another one."))
+        .tooltip(L("エージェントが PR を読んでいます（1〜数分）。ほかの PR に移っても続きます。", "The agent is reading the pull request (a minute or more). It goes on if you open another one."))
         .child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900))
         .child(L("下調べ中", "Researching"));
     }
     if (!r) {
-      return button("b-research", L("下調べ", "Research"), `${L(`Claude Code に PR を読ませて、${what}を差分に挙げる。挙がったものはクリックで行コメントの下書きにできます。`, `Have Claude Code read the pull request and point out ${what} in the diff. Click one to make it a line-comment draft.`)}\n${L("モデル", "Model")}: ${this.config?.research?.model ?? RESEARCH_MODEL}（effort ${this.config?.research?.effort ?? RESEARCH_EFFORT}）${this.researchError ? `\n\n${this.researchError}` : ""}`,
+      const agent = this.agentOf(), set = researchSetting(this.agent, this.config?.research);
+      const how = AGENTS[this.agent]
+        ? `${L("モデル", "Model")}: ${set.model ?? L(`${agent.name} の設定のまま`, `${agent.name}'s own`)}${set.effort ? `（effort ${set.effort}）` : ""}`
+        : L(`${agent.name} では下調べできません。PR 一覧の下で ${Object.values(AGENTS).map((x) => x.name).join("・")} に切り替えてください。`, `${agent.name} can't research: pick ${Object.values(AGENTS).map((x) => x.name).join(", ")} below the list.`);
+      return button("b-research", L("下調べ", "Research"), `${L(`${agent.name} に PR を読ませて、${what}を差分に挙げる。挙がったものはクリックで行コメントの下書きにできます。`, `Have ${agent.name} read the pull request and point out ${what} in the diff. Click one to make it a line-comment draft.`)}\n${how}${this.researchError ? `\n\n${this.researchError}` : ""}`,
         false, (_e, cx) => { this.startResearch(cx); cx.notify(); });
     }
     const handled = this.findingsDone(), done = Object.keys(handled).length;
@@ -2014,7 +2052,7 @@ export default class PrReview extends View {
     const tip = [
       L(`${r.findings.length} 件のうち ${done} 件を下書きにしたか対応不要にしました（${new Date(r.at).toLocaleString("ja-JP")} に head ${r.sha.slice(0, 7)} を調べた結果）。`, `${done} of ${r.findings.length} drafted or dismissed (head ${r.sha.slice(0, 7)}, researched ${new Date(r.at).toLocaleString("en-US")}).`),
       each.length ? `${each.map(([v, n]) => `${v === "nit" ? "nits" : v} ${n}`).join(" · ")}${L("（nits は畳んであります）", " (nits start folded)")}` : null,
-      r.models?.length ? `${L("モデル", "Model")}: ${r.models.join(", ")}（effort ${r.effort}）` : null,
+      [AGENTS[r.agent ?? "claude"]?.name ?? r.agent, r.models?.length ? `${L("モデル", "Model")}: ${r.models.join(", ")}` : null, r.effort ? `effort ${r.effort}` : null].filter(Boolean).join(" · "),
       r.docs?.length ? L(`PR からリンクされた文書: ${r.docs.filter((d) => d.read).length} 件を読みました${r.docs.some((d) => !d.read) ? `（読めなかったもの ${r.docs.filter((d) => !d.read).length} 件）` : ""}`, `Linked documents: ${r.docs.filter((d) => d.read).length} read${r.docs.some((d) => !d.read) ? ` (${r.docs.filter((d) => !d.read).length} could not be read)` : ""}`) : null,
       r.dropped ? L(`差分にない行を指した ${r.dropped} 件は除きました。`, `${r.dropped} pointing at lines outside the diff were left out.`) : null,
       this.showResearch ? L("クリックで差分から隠す", "Click to hide them in the diff") : L("クリックで差分に出す", "Click to show them in the diff"),
@@ -2552,7 +2590,7 @@ export default class PrReview extends View {
           .child(this.side === "info" ? this.info(t) : this.sendPane(t)))));
   }
 
-  // ---- the bar over the Claude Code session --------------------------------
+  // ---- the bar over the agent's session -----------------------------------
 
   chatHead(t) {
     const tabs = spaces().flatMap((sp) => sp.tabs.map((x) => ({ ...x, shown: sp.active && x.active }))).filter((x) => isChatTab(x.name) || x.shown);
@@ -2567,7 +2605,7 @@ export default class PrReview extends View {
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("このタブを閉じる（中のプログラムも終了します）", "Close this tab (its program ends too)"))
             .on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: x.id }); }).child(ico("x", 12, t.dim)))))))
       .child(div().id("chat-close").px(8).h(22).flex_none().flex().items_center().rounded(4).text_color(t.muted).cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("右のペインを閉じる（タブは動いたままです。「Claude に聞く」でまた開きます）", "Close the right pane (the tab keeps running; Ask Claude opens it again)")).on_click(() => run("layout.hide", { id: "review-chat" })).child(ico("x", 12, t.dim)));
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("右のペインを閉じる（タブは動いたままです。「聞く」でまた開きます）", "Close the right pane (the tab keeps running; Ask opens it again)")).on_click(() => run("layout.hide", { id: "review-chat" })).child(ico("x", 12, t.dim)));
   }
 
   // A drawing that fails shows why, in place of the screen: otherwise the last frame stays up as if

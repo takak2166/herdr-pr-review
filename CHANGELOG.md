@@ -14,6 +14,12 @@ with a GitHub release. To update, see [Updating](README.md#updating).
   first, leaving out mocks, tests and generated code; the other implementations and the interface's
   method stay in the candidate bar (`インターフェース`). gopls-lsp also asks gopls for
   implementations (`textDocument/implementation`).
+- Research and Ask work with other coding agents. The agent's name at the list's foot switches
+  between those installed (Herdr's `knownAgents()`): research runs headless with Claude Code, Codex
+  (`codex exec`, read-only sandbox, `--output-schema`) or Cursor (`agent -p` in ask mode, the JSON
+  read out of its answer), and Ask starts any agent Herdr knows. `config.json`'s `research.<agent>`
+  holds each one's model and effort (`research.model` / `effort` stay Claude Code's). The buttons
+  name the agent (`Codex に聞く`).
 
 ## v0.6.0 — 2026-11-27
 

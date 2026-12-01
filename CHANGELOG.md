@@ -3,6 +3,12 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## Unreleased
+
+- Side by side, a line wraps inside its half again at a zoom above 1: the pane's width arrived in
+  the window's (zoomed) pixels and each half wrapped too wide, cutting its lines at the right edge.
+  Lines are also measured by the diff font's own character width (7.2px at 12px).
+
 ## v0.7.0 — 2026-11-30
 
 - Shift+F12 on an RPC lists the service's own method again when its `pkg/<service>/adapter/` holds

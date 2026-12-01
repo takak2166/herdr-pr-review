@@ -157,7 +157,8 @@ function wrapCode(text, width) {
   const out = [];
   let part = "", used = 0;
   for (const ch of text) {
-    const w = charW(ch);
+    // The diff's monospace font, as wide as a pointer measures it.
+    const w = ch.charCodeAt(0) < 0x2e80 ? HIT_W : HIT_WIDE;
     if (used + w > width && part) { out.push(part); part = ""; used = 0; }
     part += ch;
     used += w;
@@ -2544,8 +2545,10 @@ export default class PrReview extends View {
           .when(this.view === "preview", (el) => el.child(previewPane(this, t)))
           .when(this.view !== "preview", (el) => el.child(div().id("pr-diff-pane").flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
             .on_size_change((size, cx) => {
-              if (Math.abs((this.paneW ?? 0) - size.width) < 8) return;
-              this.paneW = size.width;
+              // The size comes in the window's pixels; the wrapping widths are the layout's (zoom 1).
+              const w = unzoom(size.width);
+              if (Math.abs((this.paneW ?? 0) - w) < 8) return;
+              this.paneW = w;
               this.rebuild();
               cx.notify();
             })

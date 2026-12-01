@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
-## Unreleased
+## v0.7.1 — 2026-12-01
 
 - Side by side, a line wraps inside its half again at a zoom above 1: the pane's width arrived in
   the window's (zoomed) pixels and each half wrapped too wide, cutting its lines at the right edge.

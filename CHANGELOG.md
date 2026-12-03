@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
-## Unreleased
+## v0.7.2 — 2026-12-03
 
 - Cmd+C copies the text selected in the Markdown preview. It could be selected but not copied: the
   preview takes no keyboard focus, so Cmd+C went elsewhere.

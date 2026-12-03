@@ -115,6 +115,11 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   (`Reply` on threads, `Edit` on drafts). `pr-review.preview-line-<n>` presses the block holding line n.
   Text in the preview can be selected; Cmd+C copies it (the preview takes no focus, so a selection
   hands the keyboard to a focus handle of the view's own).
+  A fence in a language the diff colors (by name, `bash` `shell` `typescript` `golang`, or by file
+  extension) is drawn by the view itself: its lines through `highlight.js` with the diff's colors
+  (`segColors`), in the terminal font at 12.5px, scrolling sideways, under a 26px bar with the
+  language and `コピー` (copies the code, then a toast). Its text can't be selected; other fences
+  stay Markdown text.
 - **Mermaid** in the preview: each ```` ```mermaid ```` block is laid out by Mermaid in headless Chrome
   and shown as SVG on white, shrunk to fit; code and a reason show while it draws or when it fails.
   A click on the diagram enlarges it over the preview at 1x to 4x (sizes that would exceed 3600px

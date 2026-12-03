@@ -14,7 +14,7 @@ import * as fs from "fs/promises";
 import { searchPrs, prDetail, prDiff, submitReview, slackThreads, viewedFiles, setViewed } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
-import { languageOf, highlightLine, sliceSegs } from "./highlight.js";
+import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
 import { fileAt, definitions, references, goplsReferences, goplsDefinition, blameLine, wordAt } from "./code.js";
 import { previewKind, ensurePreview, togglePreview, previewPane, pickLine } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
@@ -1274,7 +1274,7 @@ export default class PrReview extends View {
   // (`sel`, characters `[from, to)`), every whole use of the marked name (as an editor marks the
   // occurrences of a selection), and what the search bar finds (any case).
   codeLine(segs, t, sel = null) {
-    const color = { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 };
+    const color = segColors(t);
     const query = this.findQuery();
     if (!sel && !this.mark && !query) return segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).child(sg.text));
     // Spans over the line, in characters (code points).

@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## Unreleased
+
+- The Markdown preview colors a code fence in a language the diff colors (```` ```bash ````, `ts`,
+  `go`, `yaml`, `json`, `sql`, ...) with the diff's colors, in the code font, scrolling sideways when
+  long. A bar over it shows its language and a `Copy` button that copies its code (its text can't be
+  selected). Fences in other languages, or none, stay as before.
+
 ## v0.7.2 — 2026-12-03
 
 - Cmd+C copies the text selected in the Markdown preview. It could be selected but not copied: the

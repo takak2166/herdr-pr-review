@@ -10,10 +10,11 @@
 
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { exec, home, appHome, settings } from "herdr";
+import { exec, home, appHome, settings, notify } from "herdr";
 import * as fs from "fs/promises";
 import { fileAt } from "./code.js";
 import { L } from "./i18n.js";
+import { languageOf, highlightLine, segColors } from "./highlight.js";
 
 const R = { sm: 4, md: 8, lg: 12, full: 9999 };
 // Sizes and pointer positions come zoomed by the app's zoom setting; layout lengths are not.
@@ -34,6 +35,10 @@ const FENCE = /^(\s*)(`{3,}|~{3,})/;
 const HEADING = /^\s{0,3}#{1,6}(\s|$)/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(\s+|$)/;
+// The highlight family of a fence's language (```bash, ```ts), by name or file extension; null leaves
+// its code to the Markdown text, uncolored.
+const FENCE_LANG = { shell: "sh", console: "sh", javascript: "js", typescript: "js", python: "py", golang: "go", protobuf: "proto", rust: "rs" };
+const fenceLang = (info) => FENCE_LANG[info.toLowerCase()] ?? languageOf(`.${info}`);
 const QUOTE = /^\s{0,3}>/;
 const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
 const blank = (s) => s.trim() === "";
@@ -65,6 +70,10 @@ export function mdBlocks(source) {
       const width = pad.replace(/\t/g, "    ").length;
       const text = lines.slice(i, end + 1).map((l) => l.replace(new RegExp(`^\\s{0,${width}}`), "")).join("\n");
       add(i, end, text + (k >= lines.length ? "\n" + mark : ""), Math.floor(width / 2));
+      // In a language the diff colors, its code lines (without the fences) are drawn colored.
+      const info = lines[i].trim().slice(mark.length).trim().split(/\s/)[0];
+      const lang = fenceLang(info);
+      if (lang) blocks.at(-1).code = { lang, info, lines: text.split("\n").slice(1, k < lines.length ? -1 : undefined) };
       i = end + 1;
       continue;
     }
@@ -176,6 +185,32 @@ function mdText(v, id, text) {
     v.preview.copy = s?.text || null;
     if (v.preview.copy) v.selFocus.focus();
   });
+}
+
+// A fence in a language the diff colors: a bar with its language and a button that copies the code
+// (its text can't be selected as the Markdown's can), then its lines colored as in the diff, in the
+// code font, scrolling sideways when long.
+function codeBlock(t, b, id) {
+  const color = segColors(t);
+  let state = null;
+  const rows = b.code.lines.map((line) => {
+    const h = highlightLine(line, b.code.lang, state);
+    state = h.state;
+    return h_flex().children(line ? h.segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).child(sg.text)) : [div().child(" ")]);
+  });
+  return v_flex().rounded(R.md).bg(t.surface).border(1).border_color(t.border)
+    .child(h_flex().h(26).px(8).items_center().border_b(1).border_color(t.border).text_size(11).text_color(t.dim)
+      .child(div().flex_1().child(b.code.info))
+      .child(div().id(`${id}-copy`).px(6).h(18).flex().items_center().rounded(R.sm).cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("コードをコピー", "Copy the code"))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          cx.write_to_clipboard(b.code.lines.join("\n"));
+          notify({ title: L("コピーしました", "Copied"), body: L(`${b.code.lines.length} 行`, `${b.code.lines.length} lines`), level: "info", timeout: 2000 });
+        })
+        .child(L("コピー", "Copy"))))
+    .child(div().id(`${id}-x`).overflow_x_scroll().px(12).py(10).font_family(settings().font_family ?? "JetBrains Mono").text_size(12.5)
+      .child(v_flex().children(rows)));
 }
 
 // A Mermaid block: the diagram on white (shrunk to the room there is), or its code with why it
@@ -379,7 +414,7 @@ function mdView(v, t, items) {
           .cursor_pointer().hover((s) => s.border_color(t.input))
           .tooltip(`${lineLabel(b.start, b.end)} ${L("にコメント", "· comment")}`)
           .on_click((_e, cx) => { pick(v, b.start, b.end, lineLabel(b.start, b.end)); cx.notify(); })
-          .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, (v.previewPaneW ?? 900) - 420) : mdText(v, `pvmd-${p.key}-${k}`, b.text))
+          .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, (v.previewPaneW ?? 900) - 420) : b.code ? codeBlock(t, b, `pvcode-${p.key}-${k}`) : mdText(v, `pvmd-${p.key}-${k}`, b.text))
           .when(here.length > 0, (el) => el.child(pin(t, here, 6, 4)));
       })));
 }

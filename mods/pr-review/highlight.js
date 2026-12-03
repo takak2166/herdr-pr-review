@@ -32,6 +32,9 @@ for (const l of Object.values(LANGS)) l.set = new Set(l.nocase ? l.keywords.toUp
 /** The language family of a path, or null when its code isn't colored. */
 export const languageOf = (path) => BY_EXT[(path.split(".").pop() ?? "").toLowerCase()] ?? null;
 
+/** The theme's color for each kind of piece (a piece of kind null keeps the text color). */
+export const segColors = (t) => ({ keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 });
+
 /** One line's pieces: `[{ text, kind }]` with kind null, "keyword", "string", "comment", "number",
  *  "function", "type" or "constant". `state` is what the line before left open ("block" or a
  *  string's quote); the returned `state` is what this line leaves open. */

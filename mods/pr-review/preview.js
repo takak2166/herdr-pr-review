@@ -160,6 +160,17 @@ async function drawDiagrams(v, key, cx) {
   if (v.preview?.key === key) cx.notify();
 }
 
+// Markdown of the preview whose selected text Cmd+C copies. A TextView here doesn't take the
+// keyboard, so Cmd+C would reach the screen (or a terminal) without it: when a selection settles, its
+// text is kept as the preview's `copy` and the screen takes the keyboard (main.js copies it).
+function mdText(v, id, text) {
+  return TextView.markdown(id, text).on_selection_change((s) => {
+    if (!v.preview) return;
+    v.preview.copy = s?.text || null;
+    if (v.preview.copy) v.selFocus.focus();
+  });
+}
+
 // A Mermaid block: the diagram on white (shrunk to the room there is), or its code with why it
 // isn't drawn (yet).
 function diagram(v, t, b, id, room) {
@@ -176,7 +187,7 @@ function diagram(v, t, b, id, room) {
   }
   return v_flex().gap(4)
     .child(div().text_size(11).text_color(b.diagramError ? t.blocked : t.dim).child(b.diagramError ? L(`Mermaid の図を描けませんでした: ${b.diagramError}`, `Could not draw the Mermaid diagram: ${b.diagramError}`) : L("Mermaid の図を描いています…", "Drawing the Mermaid diagram…")))
-    .child(TextView.markdown(id, b.text));
+    .child(mdText(v, id, b.text));
 }
 
 // An enlarged diagram over the preview, at 1x to 4x its size (an SVG, so it stays sharp), moved
@@ -361,7 +372,7 @@ function mdView(v, t, items) {
           .cursor_pointer().hover((s) => s.border_color(t.input))
           .tooltip(`${lineLabel(b.start, b.end)} ${L("にコメント", "· comment")}`)
           .on_click((_e, cx) => { pick(v, b.start, b.end, lineLabel(b.start, b.end)); cx.notify(); })
-          .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, (v.previewPaneW ?? 900) - 420) : TextView.markdown(`pvmd-${p.key}-${k}`, b.text))
+          .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, (v.previewPaneW ?? 900) - 420) : mdText(v, `pvmd-${p.key}-${k}`, b.text))
           .when(here.length > 0, (el) => el.child(pin(t, here, 6, 4)));
       })));
 }
@@ -377,7 +388,7 @@ function pin(t, here, top, right) {
 // (with an edit button). Those on what is selected stand out; a press selects their place.
 function commentList(v, t, items) {
   const p = v.preview;
-  const md = (id, text) => div().text_size(12).text_color(t.foreground).child(TextView.markdown(id, text.length > 1500 ? `${text.slice(0, 1500)}…` : text));
+  const md = (id, text) => div().text_size(12).text_color(t.foreground).child(mdText(v, id, text.length > 1500 ? `${text.slice(0, 1500)}…` : text));
   const small = (id, label, act) => div().id(id).flex_none().px(8).h(20).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_size(11).text_color(t.muted)
     .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { cx.stop_propagation(); act(); cx.notify(); }).child(label);
   const select = (it) => { p.sel = { start: it.start, end: it.line }; };

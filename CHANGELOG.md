@@ -3,6 +3,11 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## Unreleased
+
+- Cmd+C copies the text selected in the Markdown preview. It could be selected but not copied: the
+  preview takes no keyboard focus, so Cmd+C went elsewhere.
+
 ## v0.7.1 — 2026-12-01
 
 - Side by side, a line wraps inside its half again at a zoom above 1: the pane's width arrived in

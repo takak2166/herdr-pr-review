@@ -1681,8 +1681,13 @@ export default class PrReview extends View {
     return lines.join("\n");
   }
 
+  // What Cmd+C copies: the text selected in the preview while it is shown, else in the diff or the code.
+  copyText() {
+    return (this.view === "preview" && this.preview?.copy) || this.selText();
+  }
+
   copySel(cx) {
-    const text = this.selText();
+    const text = this.copyText();
     if (!text) { notify({ title: L("コピーする文字が選ばれていません", "Nothing selected to copy"), body: L("差分かコードの文字をドラッグして選んでください。", "Drag over text in the diff or the code to select it."), level: "info" }); return; }
     cx.write_to_clipboard(text);
     notify({ title: L("コピーしました", "Copied"), body: L(`${text.split("\n").length} 行・${[...text].length} 文字`, `${text.split("\n").length} lines · ${[...text].length} characters`), level: "info", timeout: 2000 });
@@ -2662,7 +2667,7 @@ export default class PrReview extends View {
       // text gives it); a key pressed in an input travels up here too, and is left to the input.
       .track_focus(this.selFocus)
       .on_key_down((e, cx) => {
-        if (!this.selFocus.is_focused() || !e.modifiers?.platform || e.key !== "c" || !this.selRange()) return;
+        if (!this.selFocus.is_focused() || !e.modifiers?.platform || e.key !== "c" || !this.copyText()) return;
         cx.stop_propagation();
         this.copySel(cx);
         cx.notify();

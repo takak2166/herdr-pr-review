@@ -107,6 +107,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   a block outside the diff says it can't take a comment. Drafts and GitHub's threads on the file show
   as a count on their block (orange with a thread, gray for drafts only) and in a column on the right
   (`Reply` on threads, `Edit` on drafts). `pr-review.preview-line-<n>` presses the block holding line n.
+  Text in the preview can be selected; Cmd+C copies it (the preview takes no focus, so a selection
+  hands the keyboard to a focus handle of the view's own).
 - **Mermaid** in the preview: each ```` ```mermaid ```` block is laid out by Mermaid in headless Chrome
   and shown as SVG on white, shrunk to fit; code and a reason show while it draws or when it fails.
   A click on the diagram enlarges it over the preview at 1x to 4x (sizes that would exceed 3600px

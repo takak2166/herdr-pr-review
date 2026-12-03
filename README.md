@@ -62,7 +62,7 @@ By hand: replace `mods/pr-review/` and `layouts/pr-review.json` with the new ver
 | Cmd+F / Ctrl+F | Search the file shown |
 | Cmd+click a file (code view) | Open it in a second column on the right |
 | Cmd+Enter | Save the comment being written (Enter starts a new line) |
-| Cmd+C | Copy the selected text |
+| Cmd+C | Copy the selected text (diff, code view or Markdown preview) |
 
 ## Your own tabs and questions
 

@@ -7,6 +7,10 @@ with a GitHub release. To update, see [Updating](README.md#updating).
 
 - Cmd+C copies the text selected in the Markdown preview. It could be selected but not copied: the
   preview takes no keyboard focus, so Cmd+C went elsewhere.
+- A draft comment can be copied with its file and line (`path:12`, or `path:10–14` for a range), to
+  paste elsewhere: `Copy` on its card and in the comment box while editing it, and in the
+  `Submit review` pane an icon on each draft and `Copy all`, which puts every draft under the pull
+  request's title and URL, in file and line order.
 
 ## v0.7.1 — 2026-12-01
 

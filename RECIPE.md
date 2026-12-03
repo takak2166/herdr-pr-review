@@ -80,7 +80,11 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   (one with a draft reply stays open), in the diff and in the preview's column. Labels `ask` / `imo` /
   `nits` / `tsubuyaki` insert a shields.io badge. `Submit review` sends one review (Comment or
   Approve) after a second press; with replies it builds a pending review, adds the replies, then
-  submits it (deleting the pending review if a step fails).
+  submits it (deleting the pending review if a step fails). A draft copies as text headed by its file
+  and lines (`path:10–14`, `（削除側）` on the old side, `（<login> への返信）` for a reply): `Copy` on its
+  card and in the comment box (what is written now), an icon per draft and `Copy all` in the
+  `Submit review` pane (every draft under `<repo>#<number> <title>` and the URL, in file and line
+  order). Commands `pr-review.copy-drafts` and `pr-review.copy-draft-<n>`.
 - **Code view** (`Code`, Cmd+Shift+C at the same line): F12 goes to the marked name's definition
   (several candidates listed above); for Go, gopls answers by type first and the word search of `git grep -p` (a function's own variables left out) is the fallback. A definition in a service's generated gRPC code
   (`proto/gen/go/<svc>/…_grpc.pb.go`) of a name that is an RPC there (`rpc Name(` in `proto/src/<svc>/`)

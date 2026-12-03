@@ -393,6 +393,8 @@ export default class PrReview extends View {
     else if (c === "research") this.startResearch(cx);
     else if (c === "copy-research") this.copyFindings(this.research?.findings ?? [], cx);
     else if (c.startsWith("copy-finding-")) { const f = this.research?.findings[Number(c.slice(13)) - 1]; if (f) this.copyFindings([f], cx); }
+    else if (c === "copy-drafts") this.copyDrafts(this.draftsOf(), cx);
+    else if (c.startsWith("copy-draft-")) { const d = this.draftsOf()[Number(c.slice(11)) - 1]; if (d) this.copyDrafts([d], cx); }
     else if (c.startsWith("finding-")) {
       // `finding-<n>`: what pressing the research's nth finding (from 1) does, for scripts.
       const f = this.research?.findings[Number(c.slice(8)) - 1];
@@ -1815,6 +1817,21 @@ export default class PrReview extends View {
     notify({ title: L("コピーしました", "Copied"), body: L(`下調べ ${list.length} 件`, `${list.length} finding${list.length === 1 ? "" : "s"}`), level: "info", timeout: 2000 });
   }
 
+  // Copies your drafts as text, each headed by its file and lines, to paste elsewhere (Slack, a chat
+  // with an agent). Several are preceded by the pull request, and go in file and line order.
+  copyDrafts(list, cx) {
+    if (!list.length) return;
+    const one = (d) => [
+      `${d.path}:${d.startLine != null ? `${d.startLine}–${d.line}` : d.line}${d.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}${d.reply ? L(`（${d.to ?? ""} への返信）`, ` (reply to ${d.to ?? ""})`) : ""}`,
+      d.body,
+    ].join("\n");
+    const pr = this.picked;
+    const sorted = [...list].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+    const text = list.length === 1 ? one(list[0]) : [`${pr.repo}#${pr.number} ${pr.title}\n${pr.url}`, ...sorted.map(one)].join("\n\n");
+    cx.write_to_clipboard(text);
+    notify({ title: L("コピーしました", "Copied"), body: L(`下書き ${list.length} 件`, `${list.length} draft${list.length === 1 ? "" : "s"}`), level: "info", timeout: 2000 });
+  }
+
   // A finding put aside: it folds, and stays folded for this head commit.
   dismissFinding(id) {
     const key = `${this.picked.url}@${this.research.sha}`;
@@ -2257,20 +2274,20 @@ export default class PrReview extends View {
           .child(div().flex_none().text_color(t.dim).child(L("クリックで開く", "click to open"))));
     }
     if (kind === "thread" || kind === "draft" || kind === "finding") {
+      // A copy chip on a finding's or a draft's card, where a row may hold controls (a virtual list's
+      // rows can't: there the comment box opened from the card has the same button).
+      const copy = (id, act) => this.rows.length <= PLAIN_MAX ? div().id(id).flex_none().px(6).h(16).flex().items_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
+        .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("ファイルと行つきでコピー", "Copy, with the file and line"))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(cx); }).child(L("コピー", "Copy")) : null;
       if (kind === "finding") {
         const f = row.finding, color = findingColor(f, t);
         const who = `${L("下調べ", "Research")} · ${findingLabel(f, this.research?.mine)} · ${this.research?.mine ? L("クリックでセルフコメントの下書きにする", "click to draft a comment of your own") : L("クリックでコメントの下書きにする", "click to draft a comment")}`;
-        // A copy chip on the card, where a row may hold controls (a virtual list's rows can't: there
-        // the comment box opened from the card has the same button).
-        const copy = this.rows.length <= PLAIN_MAX ? div().id(`finding-copy-${i}`).flex_none().px(6).h(16).flex().items_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
-          .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("ファイルと行つきでコピー", "Copy, with the file and line"))
-          .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.copyFindings([f], cx); }).child(L("コピー", "Copy")) : null;
-        return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: copy });
+        return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: copy(`finding-copy-${i}`, (cx) => this.copyFindings([f], cx)) });
       }
       const mine = kind === "draft";
       const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
       const indent = mine && row.draft.reply ? 24 : 0;
-      return this.commentBox(row, i, t, mine ? { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent } : { who, color: t.input, title: t.muted, bg: t.surface, indent });
+      return this.commentBox(row, i, t, mine ? { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`, (cx) => this.copyDrafts([row.draft], cx)) } : { who, color: t.input, title: t.muted, bg: t.surface, indent });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .when(this.inRange(row), (e) => e.bg(t.accent + "2e"))
@@ -2458,6 +2475,8 @@ export default class PrReview extends View {
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(L("この Mac に下書きとして保存します。「レビューを送信」するまで GitHub には出ません。", "Saved as a draft on this Mac. Nothing reaches GitHub until you submit the review.")))
         .when(c.index != null, (el) => el.child(button("draft-drop", L("削除", "Delete"), false, (_e, cx) => { this.dropDraft(c.index); cx.notify(); })))
+        // What is written now, saved or not.
+        .when(c.index != null, (el) => el.child(button("draft-copy", L("コピー", "Copy"), false, (_e, cx) => { const d = this.draftsOf()[c.index]; if (d) this.copyDrafts([{ ...d, body: this.editor.value() }], cx); })))
         .when(Boolean(c.finding), (el) => el.child(button("finding-copy", L("下調べをコピー", "Copy the finding"), false, (_e, cx) => { const f = this.research?.findings.find((x) => x.id === c.finding); if (f) this.copyFindings([f], cx); })))
         .when(Boolean(c.finding), (el) => el.child(button("finding-dismiss", L("対応不要", "Dismiss"), false, (_e, cx) => { this.dismissFinding(c.finding); this.compose = null; this.rebuild(); cx.notify(); })))
         .child(button("draft-cancel", L("キャンセル", "Cancel"), false, (_e, cx) => { this.compose = null; cx.notify(); }))
@@ -2517,11 +2536,18 @@ export default class PrReview extends View {
     return v_flex().flex_1().min_h(0).p(12).gap(8).text_size(12)
       .child(div().flex_none().text_color(t.muted).child(L(`${pr.repoName} #${pr.number} に、行コメント ${drafts.filter((d) => !d.reply).length} 件と返信 ${drafts.filter((d) => d.reply).length} 件を、1 回のレビューとして送ります。`, `Sends ${drafts.filter((d) => !d.reply).length} line comments and ${drafts.filter((d) => d.reply).length} replies to ${pr.repoName} #${pr.number} as one review.`)))
       .when(lost > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(L(`行に貼り直せなかったコメントが ${lost} 件あります。本文の末尾にまとめて載せます。`, `${lost} comment(s) no longer fit a line; they go at the end of the summary.`))))
+      .when(drafts.length > 0, (el) => el.child(h_flex().flex_none().items_center()
+        .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).child(L(`下書き ${drafts.length} 件`, `${drafts.length} draft${drafts.length === 1 ? "" : "s"}`)))
+        .child(div().id("drafts-copy").flex_none().px(8).h(20).flex().items_center().rounded(4).border(1).border_color(t.border).text_size(11).text_color(t.muted)
+          .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("下書きを全部、ファイルと行つきでコピー", "Copy every draft, with its file and line"))
+          .on_click((_e, cx) => this.copyDrafts(drafts, cx)).child(L("全部コピー", "Copy all")))))
       .child(v_flex().id("send-drafts").flex_none().max_h(180).gap(4).overflow_y_scrollbar()
         .children(drafts.map((d, i) => h_flex().id(`sd-${i}`).flex_none().gap(6).px(8).py(6).rounded(8).bg(t.surface).border(1).border_color(t.border)
           .child(v_flex().flex_1().min_w(0).gap(2)
             .child(div().text_size(11).text_color(this.anchored(d) ? t.dim : t.blocked).truncate().child(`${d.path.split("/").pop()}:${d.line}${d.reply ? L(`・${d.to ?? ""} への返信`, ` · reply to ${d.to ?? ""}`) : ""}`))
             .child(div().truncate().text_color(t.foreground).child(d.body.split("\n")[0])))
+          .child(div().id(`sdc-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを、ファイルと行つきでコピー", "Copy this draft, with its file and line")).on_click((_e, cx) => this.copyDrafts([d], cx)).child(ico("copy", 12, t.dim)))
           .child(div().id(`sdx-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを消す", "Delete this draft")).on_click((_e, cx) => { this.dropDraft(i); cx.notify(); }).child(ico("x", 12, t.dim))))))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(L("レビューの本文（Approve だけなら空でもかまいません）", "Summary (may be empty to only approve)")))

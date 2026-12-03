@@ -11,6 +11,9 @@ with a GitHub release. To update, see [Updating](README.md#updating).
   paste elsewhere: `Copy` on its card and in the comment box while editing it, and in the
   `Submit review` pane an icon on each draft and `Copy all`, which puts every draft under the pull
   request's title and URL, in file and line order.
+- The Markdown preview shows a code fence indented under a list item (after a blank line) as code,
+  as far in as the item. Its lines were read as plain text, so YAML comments turned into headings
+  and its keys into list items.
 
 ## v0.7.1 — 2026-12-01
 

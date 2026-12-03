@@ -106,7 +106,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   the uses, the file being read) in place of the hint.
 - **Preview** (Markdown files only; `Preview` in the file bar, or the command `pr-review.preview`):
   the file at the head commit, drawn block by block (headings, paragraphs, list items with their
-  nesting, tables, quotes, code fences, front matter as YAML). Pressing a block opens the comment box
+  nesting, tables, quotes, code fences, front matter as YAML). A fence counts at any indent (one under a
+  list item, after a blank line, is often 4 spaces in): its lines lose the fence's indent and the block
+  sits as far in, as does an indented paragraph. Pressing a block opens the comment box
   on its lines: all of them when they are one stretch of one hunk, else the first line in the diff;
   a block outside the diff says it can't take a comment. Drafts and GitHub's threads on the file show
   as a count on their block (orange with a thread, gray for drafts only) and in a column on the right

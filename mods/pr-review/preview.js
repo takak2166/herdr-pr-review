@@ -28,7 +28,9 @@ export function previewKind(file) {
 
 // ---- Markdown, as blocks with their lines ------------------------------------------------------
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+// A fence however far it is indented: one indented 4 or more is a list item's code (after a blank
+// line, which ends the item's block here), not an indented code block.
+const FENCE = /^(\s*)(`{3,}|~{3,})/;
 const HEADING = /^\s{0,3}#{1,6}(\s|$)/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(\s+|$)/;
@@ -55,10 +57,14 @@ export function mdBlocks(source) {
     if (blank(line)) { i++; continue; }
     const fence = FENCE.exec(line);
     if (fence) {
+      const [, pad, mark] = fence;
       let k = i + 1;
-      while (k < lines.length && !(lines[k].trim().startsWith(fence[1][0].repeat(fence[1].length)) && lines[k].trim().replace(new RegExp(`^\\${fence[1][0]}+`), "").trim() === "")) k++;
+      while (k < lines.length && !(lines[k].trim().startsWith(mark[0].repeat(mark.length)) && lines[k].trim().replace(new RegExp(`^\\${mark[0]}+`), "").trim() === "")) k++;
       const end = Math.min(k, lines.length - 1);
-      add(i, end, lines.slice(i, end + 1).join("\n") + (k >= lines.length ? "\n" + fence[1] : ""));
+      // Its lines lose the fence's own indent (keeping their own under it); the block sits as far in.
+      const width = pad.replace(/\t/g, "    ").length;
+      const text = lines.slice(i, end + 1).map((l) => l.replace(new RegExp(`^\\s{0,${width}}`), "")).join("\n");
+      add(i, end, text + (k >= lines.length ? "\n" + mark : ""), Math.floor(width / 2));
       i = end + 1;
       continue;
     }
@@ -91,7 +97,8 @@ export function mdBlocks(source) {
     }
     let k = i;
     while (k + 1 < lines.length && !blank(lines[k + 1]) && !startsBlock(k + 1)) k++;
-    add(i, k, lines.slice(i, k + 1).map((l) => l.trimStart()).join("\n"));
+    // An indented paragraph (a list item's, after a blank line) sits as far in as its first line.
+    add(i, k, lines.slice(i, k + 1).map((l) => l.trimStart()).join("\n"), Math.floor(line.match(/^\s*/)[0].replace(/\t/g, "    ").length / 2));
     i = k + 1;
   }
   return blocks;

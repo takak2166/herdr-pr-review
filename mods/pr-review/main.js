@@ -11,7 +11,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, setShared, nextCommand, checking, knownAgents } from "herdr";
 import * as fs from "fs/promises";
-import { searchPrs, prDetail, prDiff, submitReview, slackThreads, viewedFiles, setViewed } from "./github.js";
+import { searchPrs, prDetail, prDiff, submitReview, postReply, slackThreads, viewedFiles, setViewed } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
@@ -1776,6 +1776,37 @@ export default class PrReview extends View {
     this.compose = null;
   }
 
+  // Sends the reply being written on its own, at once: a comment in its thread, not part of a review.
+  // The first press arms it, the second sends: it reaches other people and cannot be taken back.
+  // A reply draft sent this way is gone from the drafts; the thread is read again to show it.
+  sendReply(cx) {
+    const c = this.compose, body = this.editor.value().trim(), pr = this.picked;
+    if (!c?.reply || !body || !pr || this.replying) return;
+    if (this.replyArmed !== c) { this.replyArmed = c; cx.notify(); return; }
+    const draft = c.index != null ? this.draftsOf()[c.index] : null;
+    this.replyArmed = null;
+    this.replying = true;
+    this.composeNote = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await postReply(pr, c.reply, body);
+        const list = this.drafts[pr.url] ?? [], at = list.indexOf(draft);
+        if (at >= 0) { list.splice(at, 1); if (!list.length) delete this.drafts[pr.url]; save("drafts", this.drafts); }
+        if (this.compose === c) { this.compose = null; this.editor.set_value(""); }
+        notify({ title: L("返信を送りました", "Reply sent"), body: `${pr.repoName} #${pr.number} · ${c.to ?? ""}`, level: "success" });
+        const detail = await prDetail(pr);
+        if (this.picked?.url === pr.url) this.detail = detail;
+      } catch (e) {
+        // A write that errors may still have arrived: GitHub is the place to look before retrying.
+        if (this.compose === c) this.composeNote = `${L("返信を送れませんでした", "The reply was not sent")}: ${String(e?.message ?? e)}${L("（届いたかどうかは GitHub で確かめてから、送り直してください）", " (check on GitHub whether it arrived before sending again)")}`;
+      }
+      this.replying = false;
+      this.rebuild();
+      cx.notify();
+    });
+  }
+
   saveDraft(cx) {
     if (!this.storeDraft()) return;
     cx.notify();
@@ -2514,13 +2545,18 @@ export default class PrReview extends View {
       .child(div().id("composer-box").flex_1().min_h(0).rounded(8).border(1).border_color(t.input).bg(t.background).overflow_hidden()
         .on_mouse_down("left", stop).child(Editor.new(this.editor).size_full()))
       .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(L("この Mac に下書きとして保存します。「レビューを送信」するまで GitHub には出ません。", "Saved as a draft on this Mac. Nothing reaches GitHub until you submit the review.")))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(c.reply
+          ? L("「返信だけ送る」で、この返信をレビューとは別にすぐ送ります。保存すると下書きになり、レビューと一緒に送ります。", "“Send reply now” posts this reply on its own, outside the review. Saving keeps it as a draft sent with the review.")
+          : L("この Mac に下書きとして保存します。「レビューを送信」するまで GitHub には出ません。", "Saved as a draft on this Mac. Nothing reaches GitHub until you submit the review.")))
         .when(c.index != null, (el) => el.child(button("draft-drop", L("削除", "Delete"), false, (_e, cx) => { this.dropDraft(c.index); cx.notify(); })))
         // What is written now, saved or not.
         .when(c.index != null, (el) => el.child(button("draft-copy", L("コピー", "Copy"), false, (_e, cx) => { const d = this.draftsOf()[c.index]; if (d) this.copyDrafts([{ ...d, body: this.editor.value() }], cx); })))
         .when(Boolean(c.finding), (el) => el.child(button("finding-copy", L("下調べをコピー", "Copy the finding"), false, (_e, cx) => { const f = this.research?.findings.find((x) => x.id === c.finding); if (f) this.copyFindings([f], cx); })))
         .when(Boolean(c.finding), (el) => el.child(button("finding-dismiss", L("対応不要", "Dismiss"), false, (_e, cx) => { this.dismissFinding(c.finding); this.compose = null; this.rebuild(); cx.notify(); })))
         .child(button("draft-cancel", L("キャンセル", "Cancel"), false, (_e, cx) => { this.compose = null; cx.notify(); }))
+        .when(Boolean(c.reply), (el) => el.child(button("reply-send",
+          this.replying ? L("送信中…", "Sending…") : this.replyArmed === c ? L("もう一度押すと送信", "Press again to send") : L("返信だけ送る", "Send reply now"),
+          this.replyArmed === c, (_e, cx) => this.sendReply(cx))))
         .child(button("draft-save", L("保存（⌘Enter）", "Save (⌘Enter)"), true, (_e, cx) => this.saveDraft(cx))));
   }
 

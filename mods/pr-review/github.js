@@ -195,6 +195,12 @@ export async function submitReview(pr, { event, body, comments, replies = [] }) 
   }
 }
 
+/** Answers a review comment on its own, at once, outside any review: a reply in the thread whose first
+ *  comment has the id `to` (GitHub takes replies to a thread's first comment only). Everyone sees it. */
+export async function postReply(pr, to, body) {
+  return JSON.parse(await gh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/comments/${to}/replies`, "-f", `body=${body}`], 60000));
+}
+
 /** Where each pull request's first-pass review was posted in Slack: a Map from the pull request's
  *  URL to its thread's URL. Read from `data/pr-review/slack-threads.jsonl`, one
  *  `{"pr": "...", "thread": "..."}` per line (a later line for the same pull request wins);

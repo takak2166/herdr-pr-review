@@ -85,7 +85,10 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   and a draft reply to one keeps its place. Labels `ask` / `imo` /
   `nits` / `tsubuyaki` insert a shields.io badge. `Submit review` sends one review (Comment or
   Approve) after a second press; with replies it builds a pending review, adds the replies, then
-  submits it (deleting the pending review if a step fails). A draft copies as text headed by its file
+  submits it (deleting the pending review if a step fails). A reply can instead go alone, at once: `返信だけ送る` in the
+  reply box arms on the first press (`もう一度押すと送信`) and posts on the second
+  (`POST repos/{repo}/pulls/{n}/comments/{root id}/replies`), removes the draft it was, and reads the
+  pull request again; an error says to check GitHub before sending again. A draft copies as text headed by its file
   and lines (`path:10–14`, `（削除側）` on the old side, `（<login> への返信）` for a reply): `Copy` on its
   card and in the comment box (what is written now), an icon per draft and `Copy all` in the
   `Submit review` pane (every draft under `<repo>#<number> <title>` and the URL, in file and line
@@ -259,6 +262,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - Marking a file Viewed shows as Viewed on GitHub's page; the next file opens.
 - Hovering a diff line shows its `+`; a drag from a `+` across lines opens a range comment.
 - A draft sent with `Submit review` appears on GitHub as one review.
+- `返信だけ送る` pressed twice in a reply box posts the reply in its thread, with no review.
 - F12 on a marked name opens its definition; Ctrl+- comes back to the diff.
 - F12 on a Go name tints the bar and shows `「name」の定義を gopls で探しています…` until the definition
   opens, then the bar is plain again.

@@ -12,6 +12,9 @@ with a GitHub release. To update, see [Updating](README.md#updating).
   They were only counted in `Details`, to be read on GitHub.
 - A comment left half-written is kept as a draft when another line, file or pull request is opened.
   It was lost. Pressing the line the comment box is already open on keeps the box as it is.
+- A reply to a review comment can be sent on its own, at once: `Send reply now` in the reply box (a
+  second press sends). It is posted to its thread outside any review; saving still keeps it as a draft
+  sent with the review.
 
 ## v0.7.3 — 2026-12-03
 

@@ -112,7 +112,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   on its lines: all of them when they are one stretch of one hunk, else the first line in the diff;
   a block outside the diff says it can't take a comment. Drafts and GitHub's threads on the file show
   as a count on their block (orange with a thread, gray for drafts only) and in a column on the right
-  (`Reply` on threads, `Edit` on drafts). `pr-review.preview-line-<n>` presses the block holding line n.
+  (`Reply` on threads, `Edit` on drafts); pressing one there selects its lines and scrolls the preview so
+  their block is at the top (the blocks are the scroll area's own children: `scroll_to_item` the last
+  block, then 50 ms later that one, since it scrolls only as little as needed). `pr-review.preview-line-<n>` presses the block holding line n.
   Text in the preview can be selected; Cmd+C copies it (the preview takes no focus, so a selection
   hands the keyboard to a focus handle of the view's own).
   A fence in a language the diff colors (by name, `bash` `shell` `typescript` `golang`, or by file

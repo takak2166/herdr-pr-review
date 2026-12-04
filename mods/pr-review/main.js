@@ -325,6 +325,8 @@ export default class PrReview extends View {
     this.candidates = null;
     this.diffScroll = VirtualListScrollHandle.new();
     this.plainScroll = ScrollHandle.new();
+    // Where the Markdown preview is scrolled (preview.js): its blocks are the area's children.
+    this.previewScroll = ScrollHandle.new();
     // Text selected by dragging over the lines of the diff or the code (Cmd+C copies it):
     // `{ key, side, a: { row, col }, b: { row, col }, active }`, see selKey().
     this.sel = null;

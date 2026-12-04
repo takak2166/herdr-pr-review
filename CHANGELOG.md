@@ -3,6 +3,11 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## Unreleased
+
+- Pressing a comment in the Markdown preview's list scrolls the preview to its lines, their block at
+  the top. It only selected them, so a comment far down the file had to be found by hand.
+
 ## v0.7.3 — 2026-12-03
 
 - The Markdown preview colors a code fence in a language the diff colors (```` ```bash ````, `ts`,

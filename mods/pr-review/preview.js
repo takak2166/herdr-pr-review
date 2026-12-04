@@ -404,19 +404,34 @@ function hasComment(items, start, end) {
 
 function mdView(v, t, items) {
   const p = v.preview;
-  return div().id("pv-md").size_full().overflow_y_scroll()
-    .child(v_flex().max_w(920).px(28).py(20).gap(2).text_size(14).text_color(t.foreground)
+  // The blocks are the scroll area's own children, so a comment's block can be scrolled to (reveal).
+  return v_flex().id("pv-md").size_full().overflow_y_scroll().track_scroll(v.previewScroll).px(28).py(20).gap(2).text_size(14).text_color(t.foreground)
       .children(p.blocks.map((b, k) => {
         const on = p.sel && p.sel.start === b.start && p.sel.end === b.end;
         const here = hasComment(items, b.start, b.end);
-        return div().id(`pvb-${k}`).relative().pl(8 + b.indent * 20).pr(36).py(4).rounded(R.sm).border(1)
+        return div().id(`pvb-${k}`).flex_none().max_w(920).relative().pl(8 + b.indent * 20).pr(36).py(4).rounded(R.sm).border(1)
           .border_color(on ? t.accent : "#00000000").when(on, (el) => el.bg(t.accent + "14"))
           .cursor_pointer().hover((s) => s.border_color(t.input))
           .tooltip(`${lineLabel(b.start, b.end)} ${L("にコメント", "· comment")}`)
           .on_click((_e, cx) => { pick(v, b.start, b.end, lineLabel(b.start, b.end)); cx.notify(); })
           .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, (v.previewPaneW ?? 900) - 420) : b.code ? codeBlock(t, b, `pvcode-${p.key}-${k}`) : mdText(v, `pvmd-${p.key}-${k}`, b.text))
           .when(here.length > 0, (el) => el.child(pin(t, here, 6, 4)));
-      })));
+      }));
+}
+
+// Brings the block holding line `n` to the top of the preview. A block can only be asked for with the
+// least scrolling, so the last one is shown first and, a frame later, that one: from below, it stops at the top.
+function reveal(v, n, cx) {
+  const p = v.preview, blocks = p?.blocks ?? [];
+  const k = blocks.findIndex((b) => b.end >= n);
+  if (k < 0) return;
+  const key = p.key;
+  v.previewScroll.scroll_to_item(blocks.length - 1);
+  cx.timer.after(50, (cx) => {
+    if (v.preview?.key !== key) return;
+    v.previewScroll.scroll_to_item(k);
+    cx.notify();
+  });
 }
 
 // A count of the comments on something, orange when GitHub has one, gray for drafts only.
@@ -433,7 +448,8 @@ function commentList(v, t, items) {
   const md = (id, text) => div().text_size(12).text_color(t.foreground).child(mdText(v, id, text.length > 1500 ? `${text.slice(0, 1500)}…` : text));
   const small = (id, label, act) => div().id(id).flex_none().px(8).h(20).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_size(11).text_color(t.muted)
     .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { cx.stop_propagation(); act(); cx.notify(); }).child(label);
-  const select = (it) => { p.sel = { start: it.start, end: it.line }; };
+  // A comment pressed: its lines are selected and the preview goes to them.
+  const select = (it, cx) => { p.sel = { start: it.start, end: it.line }; reveal(v, it.start, cx); };
   const draftRow = ({ d, index }, key) => v_flex().gap(4).pl(8).border_l(2).border_color(t.muted)
     .child(h_flex().gap(6).items_center()
       .child(div().flex_none().px(6).rounded(R.sm).bg(t.muted + "33").text_size(10).text_color(t.muted).child(L("下書き", "Draft")))
@@ -449,7 +465,7 @@ function commentList(v, t, items) {
         .children(items.map((it, k) => {
           const on = p?.sel && it.line >= p.sel.start && it.start <= p.sel.end;
           const card = v_flex().id(`pv-c-${k}`).gap(6).p(8).rounded(R.md).border(1).border_color(on ? t.accent : t.border).bg(t.background)
-            .cursor_pointer().hover((s) => s.border_color(t.input)).on_click((_e, cx) => { select(it); cx.notify(); })
+            .cursor_pointer().hover((s) => s.border_color(t.input)).on_click((_e, cx) => { select(it, cx); cx.notify(); })
             .child(div().text_size(11).text_color(t.dim).child(lineLabel(it.start, it.line)));
           if (it.kind === "draft") return card.child(draftRow(it, `${k}`));
           // A resolved thread is folded to one line until opened (a draft reply keeps it open).

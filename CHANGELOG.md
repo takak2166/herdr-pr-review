@@ -7,6 +7,9 @@ with a GitHub release. To update, see [Updating](README.md#updating).
 
 - Pressing a comment in the Markdown preview's list scrolls the preview to its lines, their block at
   the top. It only selected them, so a comment far down the file had to be found by hand.
+- Comments on outdated lines (lines the pull request no longer has) show at the end of their file's diff
+  and of the preview's comment list, each with the line it was written on, and can be answered there.
+  They were only counted in `Details`, to be read on GitHub.
 
 ## v0.7.3 — 2026-12-03
 

@@ -334,6 +334,21 @@ function commentsHere(v) {
   return items.sort((a, b) => a.line - b.line);
 }
 
+// The file's threads on lines the diff no longer has (outdated), by the line they were on, with your
+// unsent replies to them.
+function outdatedHere(v) {
+  const path = v.preview?.path;
+  const roots = new Map();
+  for (const c of (v.detail?.threads ?? []).filter((x) => x.outdated && x.path === path)) {
+    const root = c.reply ?? c.id;
+    if (!roots.has(root)) roots.set(root, []);
+    roots.get(root).push(c);
+  }
+  const items = [...roots.entries()].map(([root, list]) => ({ kind: "thread", old: true, root, line: list[0].line, start: list[0].line, list }));
+  v.draftsOf().forEach((d, index) => { const it = d.reply && items.find((x) => x.root === d.reply); if (it) (it.drafts ??= []).push({ d, index }); });
+  return items.sort((a, b) => a.line - b.line);
+}
+
 // The lines of the diff a comment on `start`..`end` of the head file can sit on: all of them when
 // they are one stretch of one hunk, else the first one in the diff; null when none is.
 function target(v, start, end) {
@@ -371,6 +386,8 @@ export function pickLine(v, n) {
 }
 
 const lineLabel = (start, end) => (end > start ? `L${start}–${end}` : `L${start}`);
+/** The line an outdated comment was written on (the diff and the preview no longer have it). */
+export const oldLine = (n) => L(`古い行 L${n}`, `Outdated L${n}`);
 
 // ---- drawing -----------------------------------------------------------------------------------
 
@@ -387,7 +404,7 @@ export function previewPane(v, t) {
         .when(Boolean(p?.error), (el) => el.child(div().p(16).text_size(12).text_color(t.blocked).child(p.error)))
         .when(Boolean(p && !p.busy && !p.error), (el) => el.child(mdView(v, t, items)))
         .when(Boolean(p?.zoom), (el) => el.child(zoomView(v, t)))))
-    .child(commentList(v, t, items));
+    .child(commentList(v, t, items, p ? outdatedHere(v) : []));
 }
 
 function toolbar(v, t) {
@@ -443,7 +460,7 @@ function pin(t, here, top, right) {
 
 // The comments of the file, in line order: GitHub's threads (with a reply button) and your drafts
 // (with an edit button). Those on what is selected stand out; a press selects their place.
-function commentList(v, t, items) {
+function commentList(v, t, items, old) {
   const p = v.preview;
   const md = (id, text) => div().text_size(12).text_color(t.foreground).child(mdText(v, id, text.length > 1500 ? `${text.slice(0, 1500)}…` : text));
   const small = (id, label, act) => div().id(id).flex_none().px(8).h(20).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_size(11).text_color(t.muted)
@@ -456,42 +473,46 @@ function commentList(v, t, items) {
       .child(div().flex_1())
       .child(small(`pv-edit-${key}`, L("編集", "Edit"), () => v.startDraft({ path: d.path, line: d.line, side: d.side }, index))))
     .child(md(`pv-d-${key}`, d.body));
+  // One comment or thread. One on an outdated line has no place in the preview: it says the line it was
+  // on and isn't selected by a press (a reply still goes to it).
+  const card = (it, key) => {
+    const on = !it.old && p?.sel && it.line >= p.sel.start && it.start <= p.sel.end;
+    const card = v_flex().id(`pv-c-${key}`).gap(6).p(8).rounded(R.md).border(1).border_color(on ? t.accent : t.border).bg(t.background)
+      .when(!it.old, (el) => el.cursor_pointer().hover((s) => s.border_color(t.input)).on_click((_e, cx) => { select(it, cx); cx.notify(); }))
+      .child(div().text_size(11).text_color(t.dim).child(it.old ? oldLine(it.line) : lineLabel(it.start, it.line)));
+    if (it.kind === "draft") return card.child(draftRow(it, key));
+    // A resolved thread is folded to one line until opened (a draft reply keeps it open).
+    if (it.list[0].resolved) {
+      const open = v.openResolved.has(it.root) || Boolean(it.drafts?.length);
+      const users = [...new Set(it.list.map((c) => `@${c.user}`))].join(", ");
+      card.child(h_flex().id(`pv-res-${key}`).gap(6).items_center().text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); v.toggleResolved(it.root); cx.notify(); })
+        .child(svg(`mods/pr-review/icons/${open ? "chevron-down" : "chevron-right"}.svg`).size(12).flex_none().text_color(t.muted))
+        .child(svg("mods/pr-review/icons/check.svg").size(12).flex_none().text_color(t.ansi2))
+        .child(div().flex_none().font_bold().child(L("解決済み", "Resolved")))
+        .child(div().flex_1().min_w(0).truncate().child(`${users} · ${L(`${it.list.length} 件`, `${it.list.length} comment${it.list.length === 1 ? "" : "s"}`)}`))
+        .child(div().flex_none().text_color(t.dim).child(open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"))));
+      if (!open) return card;
+    }
+    return card
+      .children(it.list.map((c, j) => v_flex().gap(2).when(j > 0, (el) => el.pl(8))
+        .child(div().text_size(11).font_medium().text_color(t.muted).child(`@${c.user}`))
+        .child(md(`pv-t-${c.id}`, c.body))))
+      .children((it.drafts ?? []).map((x, j) => draftRow(x, `${key}-${j}`)))
+      .child(h_flex().gap(6).child(div().flex_1())
+        .child(small(`pv-reply-${key}`, L("返信", "Reply"), () => { const last = it.list[it.list.length - 1]; v.startReply({ comment: last, root: it.root }); })));
+  };
   return v_flex().w(320).flex_none().min_h(0).border_l(1).border_color(t.border).bg(t.chrome)
     .child(h_flex().h(30).flex_none().px(12).items_center().border_b(1).border_color(t.border).text_size(11).font_medium().text_color(t.dim)
       .child(L(`このファイルのコメント（${items.length}）`, `Comments on this file (${items.length})`)))
     .child(div().id("pv-comments").flex_1().min_h(0).overflow_y_scroll()
       .child(v_flex().p(8).gap(8)
         .when(items.length === 0, (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child(L("まだコメントはありません。左のプレビューで、ブロックを押すと書けます。", "No comments yet. Press a block in the preview to write one."))))
-        .children(items.map((it, k) => {
-          const on = p?.sel && it.line >= p.sel.start && it.start <= p.sel.end;
-          const card = v_flex().id(`pv-c-${k}`).gap(6).p(8).rounded(R.md).border(1).border_color(on ? t.accent : t.border).bg(t.background)
-            .cursor_pointer().hover((s) => s.border_color(t.input)).on_click((_e, cx) => { select(it, cx); cx.notify(); })
-            .child(div().text_size(11).text_color(t.dim).child(lineLabel(it.start, it.line)));
-          if (it.kind === "draft") return card.child(draftRow(it, `${k}`));
-          // A resolved thread is folded to one line until opened (a draft reply keeps it open).
-          if (it.list[0].resolved) {
-            const open = v.openResolved.has(it.root) || Boolean(it.drafts?.length);
-            const users = [...new Set(it.list.map((c) => `@${c.user}`))].join(", ");
-            card.child(h_flex().id(`pv-res-${k}`).gap(6).items_center().text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
-              .on_click((_e, cx) => { cx.stop_propagation(); v.toggleResolved(it.root); cx.notify(); })
-              .child(svg(`mods/pr-review/icons/${open ? "chevron-down" : "chevron-right"}.svg`).size(12).flex_none().text_color(t.muted))
-              .child(svg("mods/pr-review/icons/check.svg").size(12).flex_none().text_color(t.ansi2))
-              .child(div().flex_none().font_bold().child(L("解決済み", "Resolved")))
-              .child(div().flex_1().min_w(0).truncate().child(`${users} · ${L(`${it.list.length} 件`, `${it.list.length} comment${it.list.length === 1 ? "" : "s"}`)}`))
-              .child(div().flex_none().text_color(t.dim).child(open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"))));
-            if (!open) return card;
-          }
-          return card
-            .children(it.list.map((c, j) => v_flex().gap(2).when(j > 0, (el) => el.pl(8))
-              .child(div().text_size(11).font_medium().text_color(t.muted).child(`@${c.user}`))
-              .child(md(`pv-t-${c.id}`, c.body))))
-            .children((it.drafts ?? []).map((x, j) => draftRow(x, `${k}-${j}`)))
-            .child(h_flex().gap(6).child(div().flex_1())
-              .child(small(`pv-reply-${k}`, L("返信", "Reply"), () => { const last = it.list[it.list.length - 1]; v.startReply({ comment: last, root: it.root }); })));
-        }))));
+        .children(items.map((it, k) => card(it, `${k}`)))
+        // After them, those on lines the diff no longer has.
+        .when(old.length > 0, (el) => el
+          .child(v_flex().gap(2).pt(8).px(4).border_t(1).border_color(t.border)
+            .child(div().text_size(11).font_medium().text_color(t.muted).child(L(`古い行のコメント（${old.length}）`, `Comments on outdated lines (${old.length})`)))
+            .child(div().text_size(11).text_color(t.dim).child(L("今の差分にない行に付いたもの。行番号はコメントしたときのもの", "On lines the diff no longer has; line numbers are from when they were written"))))
+          .children(old.map((it, k) => card(it, `o${k}`))))));
 }
-
-
-
-
-

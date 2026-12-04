@@ -77,7 +77,10 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   Enter starts a new line (the editor does that itself and also emits `submit`), and only a `submit`
   with `secondary` (Cmd+Enter) saves the draft. Resolved threads
   (`isResolved` from GraphQL) are folded to one `Resolved` row; a click opens or folds them again
-  (one with a draft reply stays open), in the diff and in the preview's column. Labels `ask` / `imo` /
+  (one with a draft reply stays open), in the diff and in the preview's column. Threads on outdated lines
+  (REST `line` null; `original_line` kept) come after the file's lines in the diff, under `古い行のコメント（n）`,
+  and after the file's comments in the preview's column, each labelled `古い行 L<n>`; they can be answered
+  and a draft reply to one keeps its place. Labels `ask` / `imo` /
   `nits` / `tsubuyaki` insert a shields.io badge. `Submit review` sends one review (Comment or
   Approve) after a second press; with replies it builds a pending review, adds the replies, then
   submits it (deleting the pending review if a step fails). A draft copies as text headed by its file

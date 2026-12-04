@@ -370,9 +370,13 @@ function pick(v, start, end, label) {
     return;
   }
   p.note = null;
+  // A new comment being written moves to the block pressed, its text with it; a reply or a draft being
+  // rewritten is kept as a draft (keepUnsent) and the box starts empty.
   const keep = v.compose && v.compose.index == null && !v.compose.reply;
+  const initial = keep ? v.compose.initial ?? "" : "";
+  if (!keep) v.keepUnsent();
   v.composeNote = null;
-  v.compose = { path: p.path, line: to.line, side: "RIGHT", index: null, reply: null, to: null, startLine: to.startLine };
+  v.compose = { path: p.path, line: to.line, side: "RIGHT", index: null, reply: null, to: null, startLine: to.startLine, initial };
   if (!keep) v.editor.set_value("");
   v.editor.focus();
 }

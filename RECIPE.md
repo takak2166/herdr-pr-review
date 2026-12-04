@@ -75,7 +75,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   The mark shows at once and is taken back if GitHub refuses it.
 - **Comments**: drafts are kept per pull request in localStorage until sent. In the comment box
   Enter starts a new line (the editor does that itself and also emits `submit`), and only a `submit`
-  with `secondary` (Cmd+Enter) saves the draft. Resolved threads
+  with `secondary` (Cmd+Enter) saves the draft. Leaving the box (another line, file, pull request, the preview,
+  a finding) saves what is written there as a draft unless it is still the text the box opened with;
+  pressing the line or thread the box is open on only focuses it. `Cancel` discards. Resolved threads
   (`isResolved` from GraphQL) are folded to one `Resolved` row; a click opens or folds them again
   (one with a draft reply stays open), in the diff and in the preview's column. Threads on outdated lines
   (REST `line` null; `original_line` kept) come after the file's lines in the diff, under `古い行のコメント（n）`,

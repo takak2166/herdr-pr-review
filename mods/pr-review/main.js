@@ -400,7 +400,7 @@ export default class PrReview extends View {
     else if (c.startsWith("finding-")) {
       // `finding-<n>`: what pressing the research's nth finding (from 1) does, for scripts.
       const f = this.research?.findings[Number(c.slice(8)) - 1];
-      if (f) { if (f.path !== this.current()?.path) { this.file = f.path; this.compose = null; this.rebuild(); } this.startFinding(f); }
+      if (f) { if (f.path !== this.current()?.path) { this.file = f.path; this.keepUnsent(); this.rebuild(); } this.startFinding(f); }
     }
     else if (c === "draft-save") this.saveDraft(cx);
     else if (c === "draft-cancel") { this.compose = null; this.composeNote = null; }
@@ -443,7 +443,7 @@ export default class PrReview extends View {
     else if (/^model-\d+$/.test(c)) { const m = this.modelChoices()[Number(c.slice(6)) - 1]; if (m) this.setModel(m.model); }
     else if (c === "viewed" && this.current()) this.toggleViewed(this.current(), cx);
     else if (c === "split") this.setSplit(!this.split);
-    else if (c === "preview") { if (previewKind(this.current())) { togglePreview(this); this.compose = null; } }
+    else if (c === "preview") { if (previewKind(this.current())) { togglePreview(this); this.keepUnsent(); } }
     // `preview-line-12`: in the preview, what line 12 of the file shows, as if it were pressed.
     else if (c.startsWith("preview-line-")) pickLine(this, Number(c.slice(13)));
     else if (c === "copy") this.copySel(cx);
@@ -706,6 +706,7 @@ export default class PrReview extends View {
   }
 
   pick(pr, cx) {
+    this.keepUnsent();
     this.cols = [this.newCol()];
     this.colAt = 0;
     this.picked = pr;
@@ -779,13 +780,13 @@ export default class PrReview extends View {
       this.view = "diff";
       const path = this.code?.path;
       if (path && this.files.some((f) => f.path === path)) {
-        if (path !== this.current()?.path) { this.file = path; this.compose = null; this.rebuild(); }
+        if (path !== this.current()?.path) { this.file = path; this.keepUnsent(); this.rebuild(); }
         const at = this.rowOfHeadLine(this.codeAt + 1);
         if (at >= 0) { this.diffAt = at; this.scrollDiff(at); }
       }
       return;
     }
-    this.compose = null;
+    this.keepUnsent();
     const file = this.current();
     if (!file) return;
     const line = this.headLineOf(this.diffHere());
@@ -883,7 +884,7 @@ export default class PrReview extends View {
     this.candidates = null;
     if (to.view !== "diff") { this.openCode(to.path, cx, { line: to.line, name: to.mark }); return; }
     this.view = "diff";
-    if (to.file !== this.current()?.path && this.files.some((f) => f.path === to.file)) { this.file = to.file; this.compose = null; this.rebuild(); }
+    if (to.file !== this.current()?.path && this.files.some((f) => f.path === to.file)) { this.file = to.file; this.keepUnsent(); this.rebuild(); }
     this.mark = to.mark;
     this.diffAt = Math.max(0, Math.min(to.row, this.rows.length - 1));
     this.scrollDiff(this.diffAt);
@@ -1239,9 +1240,9 @@ export default class PrReview extends View {
   }
 
   selectFile(path) {
+    this.keepUnsent();
     this.file = path;
     this.diffAt = null;
-    this.compose = null;
     this.rebuild();
     this.scrollDiff(0);
   }
@@ -1745,24 +1746,45 @@ export default class PrReview extends View {
   }
 
   startDraft(row, index = null) {
+    const c = this.compose;
+    // The line the box is already open on keeps what is being written there.
+    if (index == null && c && c.index == null && !c.reply && !c.finding && c.path === row.path && c.line === row.line && c.side === row.side) { this.editor.focus(); return; }
+    this.keepUnsent();
     const d = index == null ? null : this.draftsOf()[index];
     this.composeNote = null;
-    this.compose = { path: row.path, line: row.line, side: row.side, index, reply: d?.reply ?? null, to: d?.to ?? null, startLine: d?.startLine ?? null };
+    this.compose = { path: row.path, line: row.line, side: row.side, index, reply: d?.reply ?? null, to: d?.to ?? null, startLine: d?.startLine ?? null, initial: d?.body ?? "" };
     this.editor.set_value(d?.body ?? "");
     this.editor.focus();
   }
 
   // Answers a comment GitHub already has: the reply joins the thread that comment is in.
   startReply(row) {
+    if (this.compose?.reply === row.root && this.compose.index == null) { this.editor.focus(); return; }
+    this.keepUnsent();
     const c = row.comment;
-    this.compose = { path: c.path, line: c.line, side: c.side, index: null, reply: row.root, to: c.user };
+    this.compose = { path: c.path, line: c.line, side: c.side, index: null, reply: row.root, to: c.user, initial: "" };
     this.editor.set_value("");
     this.editor.focus();
   }
 
+  // Leaves the comment box: what is written there and not saved becomes a draft on its line (or the
+  // draft or reply it was), so moving to another line, file or pull request loses nothing. Text left
+  // as the box opened with it (a draft's own body, a finding's wording) isn't saved again.
+  keepUnsent() {
+    const c = this.compose, body = this.editor.value().trim();
+    if (c && this.picked && body && body !== (c.initial ?? "").trim()) this.storeDraft();
+    this.compose = null;
+  }
+
   saveDraft(cx) {
+    if (!this.storeDraft()) return;
+    cx.notify();
+  }
+
+  // What the box holds, saved as a draft (a new one, or the draft it opened); false when it holds nothing.
+  storeDraft() {
     const body = this.editor.value().trim();
-    if (!this.compose || !body) return;
+    if (!this.compose || !body) return false;
     const list = (this.drafts[this.picked.url] ??= []);
     const { path, line, side, index, reply, to, startLine } = this.compose;
     const range = startLine != null && startLine < line ? { startLine } : {};
@@ -1772,7 +1794,7 @@ export default class PrReview extends View {
     if (this.compose.finding) this.openFindings.delete(this.compose.finding);
     this.compose = null;
     this.rebuild();
-    cx.notify();
+    return true;
   }
 
   // ---- research (research.js) ----------------------------------------------
@@ -1853,11 +1875,14 @@ export default class PrReview extends View {
 
   // A finding pressed: the comment box opens on its line with the agent's draft, to rewrite or drop.
   startFinding(f) {
+    if (this.compose?.finding === f.id) { this.editor.focus(); return; }
+    this.keepUnsent();
     this.composeNote = null;
-    this.compose = { path: f.path, line: f.line, side: "RIGHT", index: null, reply: null, to: null, startLine: null, finding: f.id };
     // A nit to someone else starts with the nits badge, as the label chips below would put it.
     const nits = f.severity === "nit" && !this.research?.mine && !LABEL.test(f.comment);
-    this.editor.set_value(nits ? `${TAGS.find((x) => x.id === "nits").badge} ${f.comment}` : f.comment);
+    const text = nits ? `${TAGS.find((x) => x.id === "nits").badge} ${f.comment}` : f.comment;
+    this.compose = { path: f.path, line: f.line, side: "RIGHT", index: null, reply: null, to: null, startLine: null, finding: f.id, initial: text };
+    this.editor.set_value(text);
     this.editor.focus();
   }
 
@@ -2379,7 +2404,7 @@ export default class PrReview extends View {
       .child(this.selChip(t))
       .when(this.view !== "preview" && this.oneSided(f), (el) => el.child(div().id("file-split-off").flex_none().px(8).h(22).flex().items_center().text_size(12).text_color(t.dim)
         .tooltip(L(`${f.added ? "追加されたファイル" : f.deleted ? "削除されたファイル" : f.del === 0 ? "追加だけの変更" : "削除だけの変更"}は片側しかないので、1 列で表示します。`, `${f.added ? "An added file" : f.deleted ? "A deleted file" : f.del === 0 ? "A change with only additions" : "A change with only deletions"} has one side, so it is shown unified.`)).child(L("1 列で表示", "Unified"))))
-      .when(Boolean(previewKind(f)), (el) => el.child(button("file-preview", this.view === "preview" ? L("差分に戻る", "Back to diff") : L("プレビュー", "Preview"), L("Markdown を表示して、表示の上でコメントする", "Show the Markdown and comment on what it shows"), this.view === "preview", (_e, cx) => { togglePreview(this); this.compose = null; cx.notify(); })))
+      .when(Boolean(previewKind(f)), (el) => el.child(button("file-preview", this.view === "preview" ? L("差分に戻る", "Back to diff") : L("プレビュー", "Preview"), L("Markdown を表示して、表示の上でコメントする", "Show the Markdown and comment on what it shows"), this.view === "preview", (_e, cx) => { togglePreview(this); this.keepUnsent(); cx.notify(); })))
       .when(this.view !== "preview" && !this.oneSided(f), (el) => el.child(button("file-split", this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
       .child(h_flex().id("file-viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにして、次のファイルへ（GitHub の Viewed）", "Mark as viewed and go to the next file (GitHub's Viewed)"))

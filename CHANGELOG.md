@@ -10,6 +10,8 @@ with a GitHub release. To update, see [Updating](README.md#updating).
 - Comments on outdated lines (lines the pull request no longer has) show at the end of their file's diff
   and of the preview's comment list, each with the line it was written on, and can be answered there.
   They were only counted in `Details`, to be read on GitHub.
+- A comment left half-written is kept as a draft when another line, file or pull request is opened.
+  It was lost. Pressing the line the comment box is already open on keeps the box as it is.
 
 ## v0.7.3 — 2026-12-03
 

@@ -18,6 +18,7 @@ import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js"
 import { fileAt, definitions, references, goplsReferences, goplsDefinition, blameLine, wordAt } from "./code.js";
 import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
+import { ensureTests, showTests, testsPane, isGoTest, pressTestRow } from "./tests.js";
 
 // The lists are asked for again this often.
 const LIST_MS = 300000;
@@ -327,6 +328,10 @@ export default class PrReview extends View {
     this.diffScroll = VirtualListScrollHandle.new();
     // Where the Markdown preview is scrolled (preview.js): its blocks are the area's children.
     this.previewScroll = ScrollHandle.new();
+    // The tests as a list of cases (tests.js): its state per head commit, its rows and search box.
+    this.tests = null;
+    this.testsRows = null;
+    this.testsSearch = InputState.new({ placeholder: "" });
     // Text selected by dragging over the lines of the diff or the code (Cmd+C copies it):
     // `{ key, side, a: { row, col }, b: { row, col }, active }`, see selKey().
     this.sel = null;
@@ -454,12 +459,19 @@ export default class PrReview extends View {
     else if (c === "find") { if (this.picked) this.openFind(); }
     else if (c.startsWith("find-")) { if (!this.findOpen) this.openFind(); this.findInput.set_value(c.slice(5)); this.runFind(cx); }
     else if (c === "next-file" || c === "prev-file") this.stepFile(c === "next-file" ? 1 : -1);
+    // `file-<path>`: that file of the pull request, as a click in the tree does.
+    else if (c.startsWith("file-") && this.files.some((f) => f.path === c.slice(5))) this.selectFile(c.slice(5));
     else if (/^width-(list|files|side)-(\d+|reset)$/.test(c)) {
       // `width-files-320`, `width-list-reset`: one pane's width in px, or back to its usual one.
       const [, pane, to] = c.split("-");
       this.widths[pane] = to === "reset" ? PANES[pane].start : Math.max(PANES[pane].min, Math.min(PANES[pane].max, Number(to)));
       save("widths", this.widths);
     }
+    // The tests as cases (tests.js): `tests` (this pull request's), `tests-all`, `tests-file`; again: the diff.
+    else if (c === "tests" || c === "tests-all" || c === "tests-file") this.toggleTests(c === "tests" ? "pr" : c.slice(6));
+    // `tests-row-3`: what pressing the list's third row does; `tests-search-<text>`: typing it in its search box.
+    else if (c.startsWith("tests-row-")) pressTestRow(this, Number(c.slice(10)) - 1, cx);
+    else if (c.startsWith("tests-search-")) this.testsSearch.set_value(c.slice(13));
     else if (c === "comment") {
       const at = this.rows.find((r) => r.kind === "+" || r.kind === "-");
       if (at) this.startDraft(at);
@@ -724,6 +736,8 @@ export default class PrReview extends View {
     this.research = null;
     this.researchError = null;
     this.openFindings = new Set();
+    this.tests = null;
+    this.testsRows = null;
     this.diffText = null;
     this.files = [];
     this.file = null;
@@ -822,6 +836,39 @@ export default class PrReview extends View {
     let best = -1, gap = Infinity;
     this.rows.forEach((r, i) => { const l = this.rightLine(r); if (l != null && Math.abs(l - n) < gap) { best = i; gap = Math.abs(l - n); } });
     return best;
+  }
+
+  // The tests as a list of cases in `scope` (tests.js), or back to the diff when they are shown so.
+  toggleTests(scope) {
+    if (!this.picked) return;
+    this.keepUnsent();
+    if (this.view === "tests" && (this.tests?.scope === "file") === (scope === "file")) { this.view = "diff"; return; }
+    showTests(this, scope);
+  }
+
+  // From the list of cases: to lines `line`..`end` of `path` (`side` LEFT for lines only the base has).
+  // The diff when it shows them, at the first changed one; else the code view at `line` (a case the
+  // pull request didn't touch). A null line: the file's diff.
+  jumpToLine(path, line, side, cx, end = line) {
+    const f = this.files.find((x) => x.path === path);
+    const inRange = (r) => r?.side === side && r.line >= line && r.line <= end;
+    if (f && (line == null || f.rows.some(inRange))) {
+      this.keepUnsent();
+      this.view = "diff";
+      if (this.file !== path) { this.file = path; this.rebuild(); }
+      if (line == null) { this.diffAt = 0; this.scrollDiff(0); return; }
+      const parts = (r) => (r.kind === "pair" ? [r.left, r.right] : [r]);
+      let at = this.rows.findIndex((r) => parts(r).some((x) => inRange(x) && (x.kind === "+" || x.kind === "-")));
+      if (at < 0) at = this.rows.findIndex((r) => parts(r).some(inRange));
+      if (at >= 0) { this.diffAt = at; this.scrollDiff(at); }
+      return;
+    }
+    if (side !== "RIGHT" || line == null) return;
+    this.keepUnsent();
+    this.back = [];
+    this.forward = [];
+    this.candidates = null;
+    this.openCode(path, cx, { line });
   }
 
   // Opens one file of the pull request (at its head commit) in the code view, colored line by line.
@@ -1242,6 +1289,8 @@ export default class PrReview extends View {
 
   selectFile(path) {
     this.keepUnsent();
+    // A file picked while the tests are shown opens its diff; in one file's cases, another test file's cases.
+    if (this.view === "tests" && !(this.tests?.scope === "file" && isGoTest(path))) this.view = "diff";
     this.file = path;
     this.diffAt = null;
     this.rebuild();
@@ -2149,6 +2198,7 @@ export default class PrReview extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(14).font_bold().text_color(t.foreground).child(pr.title))
         .when(this.threads.has(pr.url), (el) => el.child(button("b-slack", h_flex().gap(6).items_center().child(image("mods/pr-review/slack.svg").w(12).h(12).flex_none()).child("Slack"), `${L("Slack でこの PR のスレッドを開く", "Open this pull request's Slack thread")}\n${this.threads.get(pr.url)}`, false, () => exec("open", [this.threads.get(pr.url)]))))
         .child(button("b-code", this.view === "code" ? L("差分に戻る", "Back to diff") : L("コード", "Code"), this.view === "code" ? L("同じ場所の差分に戻る（Cmd+Shift+C）", "Back to the diff at the same place (Cmd+Shift+C)") : L("変更後のファイルを、いま見ている行で開く（Cmd+Shift+C。名前を選んで F12 で定義へ）", "Open the changed file at this line (Cmd+Shift+C; pick a name and press F12 for its definition)"), this.view === "code", (_e, cx) => { this.toggleCode(cx); cx.notify(); }))
+        .child(button("b-tests", this.view === "tests" && this.tests?.scope !== "file" ? L("差分に戻る", "Back to diff") : L("テスト", "Tests"), L("テストをケースの一覧で見る（この PR で増えた・変わった・消えたケースと、全体）", "See the tests as a list of cases (those this pull request adds, changes or removes, and all of them)"), this.view === "tests" && this.tests?.scope !== "file", (_e, cx) => { this.toggleTests(this.tests?.scope === "all" ? "all" : "pr"); cx.notify(); }))
         .child(button("b-info", L("情報", "Details"), L("本文・コミット・レビュー・チェックを見る", "Description, commits, reviews and checks"), this.side === "info", (_e, cx) => { this.side = this.side === "info" ? null : "info"; cx.notify(); }))
         .child(this.researchButton(t, button))
         .when(Boolean(this.research?.findings.length), (el) => el.child(button("b-research-copy", L("全部コピー", "Copy all"), L("下調べを全部、ファイルと行つきでコピー", "Copy every finding, with its file and line"), false, (_e, cx) => this.copyFindings(this.research.findings, cx))))
@@ -2460,12 +2510,13 @@ export default class PrReview extends View {
             .on_click((_e, cx) => { this.mark = null; cx.notify(); }).child(ico("x", 12, t.muted))));
       })
       .when(this.codeBusy, (el) => el.child(this.busyChip(t)))
-      .when(!this.codeBusy && this.view !== "preview" && !this.mark && !this.selRange(), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("名前をクリックでハイライト・ドラッグで文字を選択・+ でコメント（ドラッグで複数行）", "Click a name to highlight · drag to select · + to comment (drag for several lines)"))))
+      .when(!this.codeBusy && this.view !== "preview" && this.view !== "tests" && !this.mark && !this.selRange(), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("名前をクリックでハイライト・ドラッグで文字を選択・+ でコメント（ドラッグで複数行）", "Click a name to highlight · drag to select · + to comment (drag for several lines)"))))
       .child(this.selChip(t))
-      .when(this.view !== "preview" && this.oneSided(f), (el) => el.child(div().id("file-split-off").flex_none().px(8).h(22).flex().items_center().text_size(12).text_color(t.dim)
+      .when(this.view !== "preview" && this.view !== "tests" && this.oneSided(f), (el) => el.child(div().id("file-split-off").flex_none().px(8).h(22).flex().items_center().text_size(12).text_color(t.dim)
         .tooltip(L(`${f.added ? "追加されたファイル" : f.deleted ? "削除されたファイル" : f.del === 0 ? "追加だけの変更" : "削除だけの変更"}は片側しかないので、1 列で表示します。`, `${f.added ? "An added file" : f.deleted ? "A deleted file" : f.del === 0 ? "A change with only additions" : "A change with only deletions"} has one side, so it is shown unified.`)).child(L("1 列で表示", "Unified"))))
       .when(Boolean(previewKind(f)), (el) => el.child(button("file-preview", this.view === "preview" ? L("差分に戻る", "Back to diff") : L("プレビュー", "Preview"), L("Markdown を表示して、表示の上でコメントする", "Show the Markdown and comment on what it shows"), this.view === "preview", (_e, cx) => { togglePreview(this); this.keepUnsent(); cx.notify(); })))
-      .when(this.view !== "preview" && !this.oneSided(f), (el) => el.child(button("file-split", this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
+      .when(isGoTest(f.path), (el) => el.child(button("file-tests", this.view === "tests" ? L("差分に戻る", "Back to diff") : L("ケース一覧", "Cases"), L("このテストファイルを、ケースの一覧で見る（変わったケースに印）", "See this test file as a list of its cases (changed ones marked)"), this.view === "tests", (_e, cx) => { this.toggleTests("file"); cx.notify(); })))
+      .when(this.view !== "preview" && this.view !== "tests" && !this.oneSided(f), (el) => el.child(button("file-split", this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
       .child(h_flex().id("file-viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにして、次のファイルへ（GitHub の Viewed）", "Mark as viewed and go to the next file (GitHub's Viewed)"))
         .on_click((_e, cx) => { this.toggleViewed(f, cx); cx.notify(); })
@@ -2676,7 +2727,12 @@ export default class PrReview extends View {
       .child(div().flex().flex_row().flex_1().min_h(0)
         .when(this.files.length > 0, (e) => e.child(this.filesPane(t)).child(this.grip(t, "files", 1)))
         .when(this.view === "code", (e) => e.child(this.codePane(t)))
-        .when(this.view !== "code", (e) => e.child(v_flex().flex_1().min_w(0).min_h(0)
+        // The tests as cases (one test file's under its bar), in a column of their own: drawn where the
+        // diff's list was, the swap back to the diff could not be drawn.
+        .when(this.view === "tests", (e) => e.child(v_flex().id("tests-col").flex_1().min_w(0).min_h(0)
+          .when(this.tests?.scope === "file" && Boolean(this.current()), (el) => el.child(this.fileBar(t)))
+          .child(testsPane(this, t))))
+        .when(this.view !== "code" && this.view !== "tests", (e) => e.child(v_flex().flex_1().min_w(0).min_h(0)
           .when(Boolean(this.current()), (el) => el.child(this.fileBar(t)))
           .when(this.findOpen && Boolean(this.current()), (el) => el.child(this.findBar(t)))
           .when(this.view === "preview", (el) => el.child(previewPane(this, t)))
@@ -2790,6 +2846,7 @@ export default class PrReview extends View {
     const t = theme();
     if (this.role === "chat-head") return this.chatHead(t);
     ensurePreview(this, cx);
+    ensureTests(this, cx);
     return div().id("review-root").flex().flex_row().size_full().min_h(0).bg(t.canvas).text_color(t.foreground)
       // Cmd+C copies the selected text while the screen itself has the keyboard (pressing on the
       // text gives it); a key pressed in an input travels up here too, and is left to the input.

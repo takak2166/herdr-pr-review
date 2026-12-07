@@ -112,6 +112,25 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   diff or the code is tinted (the accent at alpha `1f`), a 2px accent line along its bottom pulses
   (`loop("opacity")`, 900 ms), and a spinner says what is awaited (`「name」の定義を gopls で探しています…`,
   the uses, the file being read) in place of the hint.
+- **Tests** (Go only; `テスト` in the header, `ケース一覧` in a `_test.go` file's bar; commands
+  `pr-review.tests`, `tests-all`, `tests-file`, each again back to the diff): the tests as a list of
+  cases. `testcases.sh` runs `testcases/main.go` (built once into `~/Library/Caches/herdr-pr-review/bin/`,
+  rebuilt when its source changes; exit 2 without `go`), which reads Test functions with go/ast: the
+  cases of the tables they range over (a slice or map literal of structs, named by a field such as
+  `name`, `desc` or `title`, or by the map key) and subtests started with a literal name
+  (`t.Run("name", …)`), each with its lines, source and fields; a case with the same body under
+  another name counts as renamed. Read from the clone, else through GitHub, at the head commit
+  and at the merge base (`compare/base...head`'s `merge_base_commit`, what GitHub diffs against).
+  Three tabs: `PR の変更` (cases added, changed, removed, file by file; unchanged ones folded under
+  `変更のない n 件を表示`; a changed case's changed fields as `−`/`+` rows with the words that differ
+  marked; `手順の変更` on a function whose code around the cases changed; `正常系 n・異常系 m` by the
+  case names' heads `ok:` / `err:`), `全体` (every test at the head commit as a folder tree with a
+  search box; needs a clone) and one file's cases. First in `PR の変更`, `テストが変わっていない変更`:
+  functions changed in non-test, non-generated Go files whose same-folder tests named for them
+  (`TestType_Method`, `TestFunc`) are unchanged or missing. Pressing a row goes to its lines: the diff
+  at the first changed line when the diff has them, else the code view. Up to 600 rows the list is a
+  plain scroll area (`pr-review.tests-row-<n>` presses row n), more a virtual list;
+  `pr-review.tests-search-<text>` types in the search box, `pr-review.file-<path>` opens a file.
 - **Preview** (Markdown files only; `Preview` in the file bar, or the command `pr-review.preview`):
   the file at the head commit, drawn block by block (headings, paragraphs, list items with their
   nesting, tables, quotes, code fences, front matter as YAML). A fence counts at any indent (one under a
@@ -190,7 +209,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   commit: definitions and uses, plus the gRPC bridge), `lsp/main.go` (gopls-lsp: a small server, standard
   library only, that keeps up to three LSP sessions open through the shared gopls daemon (definitions, uses and implementations) and exits
   after 30 idle minutes), `preview.js` (the Markdown preview: blocks with their lines, the
-  comment column, Mermaid and the enlarged view), `render-mermaid.mjs` (Node: starts Chrome headless
+  comment column, Mermaid and the enlarged view), `tests.js` (the tests as cases), `testcases.sh` and
+  `testcases/main.go` (the cases of Go test files as JSON, standard library only), `render-mermaid.mjs` (Node: starts Chrome headless
   with a throwaway profile, drives it over the DevTools protocol, writes `<key>.svg` and `<key>.json`).
 - `data/pr-review/mermaid/mermaid.min.js` (not in the repository; installed from npm) and
   `data/pr-review/mermaid/cache/` for drawn diagrams.
@@ -200,7 +220,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys.
 - `data/pr-review/config.json` (optional): `tabs`, `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`, `models`).
 - `data/pr-review/research/`: the research kept per pull request and head commit.
-- Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go`, `claude`, `codex` or Cursor's `agent`, and for
+- Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go` (`go` also for Tests), `claude`, `codex` or Cursor's `agent`, and for
   Mermaid `node` (22+, for its WebSocket) and Google Chrome.
 
 ## Watch out
@@ -286,6 +306,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - A `nit` finding shows as one folded row; a `must` one is red and counted in the header button.
 - A file with a `must` finding shows `must 1` in red in the tree; drafting it changes the badge.
 - `errors_test.go` shows under `Tests`, after `errors.go`; Next file goes from one to the other.
+- `テスト` on a pull request adding a table case shows it under its Test function as `追加`; pressing it
+  opens the diff at the case's first line.
 - `Ask <agent>` → `Review` opens a `… review` tab in the right pane, running that agent.
 - With the agent switched to Codex or Cursor, `下調べ` shows findings as with Claude Code, and the
   research kept in `data/pr-review/research/` names the agent.

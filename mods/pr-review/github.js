@@ -201,6 +201,14 @@ export async function postReply(pr, to, body) {
   return JSON.parse(await gh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/comments/${to}/replies`, "-f", `body=${body}`], 60000));
 }
 
+/** The commit the pull request's diff is taken from: where its branch left the base branch (GitHub's
+ *  diff of a pull request is against this merge base, not the base branch's latest commit). */
+export async function mergeBase(pr) {
+  const sha = (await gh(["api", `repos/${pr.repo}/compare/${encodeURIComponent(pr.base)}...${pr.sha}`, "--jq", ".merge_base_commit.sha"], 60000)).trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(L("PR の分岐元のコミットが分かりませんでした", "Could not find the commit the pull request branched from"));
+  return sha;
+}
+
 /** Where each pull request's first-pass review was posted in Slack: a Map from the pull request's
  *  URL to its thread's URL. Read from `data/pr-review/slack-threads.jsonl`, one
  *  `{"pr": "...", "thread": "..."}` per line (a later line for the same pull request wins);

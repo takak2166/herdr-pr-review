@@ -9,6 +9,15 @@ with a GitHub release. To update, see [Updating](README.md#updating).
   rows was drawn whole, and a large one could be cut short while drawing. The `+` on each line, a drag
   across lines, text selection and the `Copy` chip on a card now work on every diff; a longer one had
   no selection and no chip.
+- `Tests` in the header shows the pull request's Go tests as a list of cases rather than lines: the
+  test functions and table cases it adds, changes and removes, file by file, read with go/ast before
+  and after the pull request. A changed case lists the fields that changed; a function whose setup or
+  checks changed is marked `Steps changed`; each function counts its cases named as succeeding and as
+  failing (`ok:` / `err:`). `Changes without test changes` lists the functions the pull request
+  changes whose tests (named for them, as `TestType_Method`, in the same folder) it leaves as they
+  were. `All` lists every test of the head commit by folder, with a search box (this needs a clone),
+  and `Cases` in a test file's bar lists that file's cases. Pressing a case goes to its lines in the
+  diff, or to the code view when the pull request didn't touch it. It needs `go`.
 
 ## v0.8.0 — 2026-12-04
 

@@ -18,6 +18,10 @@ with a GitHub release. To update, see [Updating](README.md#updating).
   were. `All` lists every test of the head commit by folder, with a search box (this needs a clone),
   and `Cases` in a test file's bar lists that file's cases. Pressing a case goes to its lines in the
   diff, or to the code view when the pull request didn't touch it. It needs `go`.
+- The Markdown preview marks what the pull request changed: a bar at a block's left, green over lines
+  it added, blue over lines it rewrote, and a short red mark where it deleted lines. The pointer on a
+  bar with blue or red shows the block's lines before and after, with the words that changed in a
+  rewritten line marked.
 
 ## v0.8.0 — 2026-12-04
 

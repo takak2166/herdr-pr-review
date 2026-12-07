@@ -144,6 +144,18 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   block, then 50 ms later that one, since it scrolls only as little as needed). `pr-review.preview-line-<n>` presses the block holding line n.
   Text in the preview can be selected; Cmd+C copies it (the preview takes no focus, so a selection
   hands the keyboard to a focus handle of the view's own).
+  A bar 12px left of each block marks what the diff changed in its lines, each line an equal part
+  top to bottom: green (`ansi2`) added, blue (`ansi4`) rewritten (an added line in place of a deleted
+  one, paired in order within a stretch of `-` then `+` rows), and a 3px red (`ansi1`) mark where lines
+  were only deleted (those deleted between two blocks go on the next one, those after the last
+  block on it). With blue or red, a 16px lane around the bar shows, while the pointer is on it, a
+  card under the block (over it when the block is in the lower half of the pane): the block's
+  stretches of the diff, `−` rows over `+` rows, a rewritten pair compared token by token (a token:
+  a run of letters and digits, one Japanese character, or any other character; LCS) with what differs
+  marked. The card is drawn in the pane over the scroll area from the block's and the pane's
+  `bounds` (mouse-move events), and has no handlers so the pointer goes through it; base's
+  `HoverCard` around a block misplaced its hit area once scrolled and scrolled the preview when it
+  opened. A press on the lane doesn't pick the block.
   A fence in a language the diff colors (by name, `bash` `shell` `typescript` `golang`, or by file
   extension) is drawn by the view itself: its lines through `highlight.js` with the diff's colors
   (`segColors`), in the terminal font at 12.5px, scrolling sideways, under a 26px bar with the
@@ -306,6 +318,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - A `nit` finding shows as one folded row; a `must` one is red and counted in the header button.
 - A file with a `must` finding shows `must 1` in red in the tree; drafting it changes the badge.
 - `errors_test.go` shows under `Tests`, after `errors.go`; Next file goes from one to the other.
+- In the preview of a Markdown file where a line was rewritten, the block has a blue bar; the pointer
+  on it shows the line before and after, the changed words marked.
 - `テスト` on a pull request adding a table case shows it under its Test function as `追加`; pressing it
   opens the diff at the case's first line.
 - `Ask <agent>` → `Review` opens a `… review` tab in the right pane, running that agent.

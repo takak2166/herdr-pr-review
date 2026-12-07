@@ -404,9 +404,11 @@ export function previewPane(v, t) {
       .child(toolbar(v, t))
       .child(div().id("pv-pane").flex_1().min_h(0).relative()
         .on_size_change((size, cx) => { const w = unzoom(size.width); if (Math.abs((v.previewPaneW ?? 0) - w) >= 8) { v.previewPaneW = w; cx.notify(); } })
+        .on_mouse_move((e) => { if (p) p.paneBox = e.bounds; })
         .when(!p || p.busy, (el) => el.child(div().p(16).text_size(12).text_color(t.dim).child(L("読み込み中…", "Loading…"))))
         .when(Boolean(p?.error), (el) => el.child(div().p(16).text_size(12).text_color(t.blocked).child(p.error)))
         .when(Boolean(p && !p.busy && !p.error), (el) => el.child(mdView(v, t, items)))
+        .when(Boolean(p?.oldAt && !p.zoom), (el) => el.child(oldCard(t, p.oldAt)))
         .when(Boolean(p?.zoom), (el) => el.child(zoomView(v, t)))))
     .child(commentList(v, t, items, p ? outdatedHere(v) : []));
 }
@@ -423,20 +425,178 @@ function hasComment(items, start, end) {
   return items.filter((it) => it.line >= start && it.start <= end);
 }
 
+// What the pull request did to the head file's lines, from the diff: `added` (the lines it added),
+// `changed` (those it rewrote: an added line taking the place of a deleted one, with that line's old
+// text) and `removed` (the old text of the lines it deleted just before each line; past the end, at
+// the line after the last). And `groups`, each stretch of deleted lines and the added lines after them
+// as the diff has them (`dels`, `adds`), at the first added line, or where the deleted ones were.
+function changes(v) {
+  const added = new Set(), changed = new Map(), removed = new Map(), groups = [];
+  let pending = [], next = 1, group = null;
+  const flush = () => { if (pending.length) removed.set(next, [...(removed.get(next) ?? []), ...pending]); pending = []; };
+  const close = () => { if (group) group.at ??= next; group = null; };
+  for (const r of v.current()?.rows ?? []) {
+    if (r.kind === "@") { flush(); close(); const m = /\+(\d+)/.exec(r.text); if (m) next = Math.max(1, +m[1]); continue; }
+    if (r.kind === "-") {
+      pending.push(r.text);
+      if (!group || group.adds.length) { group = { at: null, dels: [], adds: [] }; groups.push(group); }
+      group.dels.push(r.text);
+      continue;
+    }
+    if (r.side !== "RIGHT") continue;
+    if (r.kind === "+") {
+      if (pending.length) changed.set(r.line, pending.shift()); else added.add(r.line);
+      if (!group) { group = { at: null, dels: [], adds: [] }; groups.push(group); }
+      group.at ??= r.line;
+      group.adds.push(r.text);
+      next = r.line + 1;
+      continue;
+    }
+    next = r.line;
+    flush();
+    close();
+    next = r.line + 1;
+  }
+  flush();
+  close();
+  return { added, changed, removed, groups };
+}
+
+// Where two versions of a line differ, word by word (a word: letters and digits; any other character
+// on its own, so Japanese goes character by character): `[before, after]`, each pieces `{ text, hit }`,
+// `hit` on what the other line doesn't have. Lines too long to compare come back without hits.
+const TOKEN = /[\p{L}\p{N}_]+|\s+|./gsu;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+function tokens(line) {
+  // A run of Japanese is split into its characters: a word there has no spaces around it.
+  return (line.match(TOKEN) ?? []).flatMap((w) => (CJK.test(w) ? [...w] : [w]));
+}
+function wordDiff(a, b) {
+  const x = tokens(a), y = tokens(b);
+  let s = 0;
+  while (s < x.length && s < y.length && x[s] === y[s]) s++;
+  let e = 0;
+  while (e < x.length - s && e < y.length - s && x[x.length - 1 - e] === y[y.length - 1 - e]) e++;
+  const xm = x.slice(s, x.length - e), ym = y.slice(s, y.length - e);
+  const plain = (list) => [{ text: list.join(""), hit: false }];
+  if (xm.length * ym.length > 200000) return [plain(x), plain(y)];
+  // The longest common run of tokens in the middle (LCS); what isn't in it was changed.
+  const n = xm.length, m = ym.length, dp = new Uint32Array((n + 1) * (m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    dp[i * (m + 1) + j] = xm[i] === ym[j] ? dp[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(dp[(i + 1) * (m + 1) + j], dp[i * (m + 1) + j + 1]);
+  const hx = new Array(n).fill(true), hy = new Array(m).fill(true);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (xm[i] === ym[j]) { hx[i++] = false; hy[j++] = false; }
+    else if (dp[(i + 1) * (m + 1) + j] >= dp[i * (m + 1) + j + 1]) i++;
+    else j++;
+  }
+  const pieces = (list, hits) => {
+    const out = [];
+    list.forEach((text, k) => {
+      const hit = k >= s && k < list.length - e && hits[k - s];
+      if (out.length && out.at(-1).hit === hit) out.at(-1).text += text; else out.push({ text, hit });
+    });
+    return out;
+  };
+  return [pieces(x, hx), pieces(y, hy)];
+}
+
+// A block's bar at the left: its lines top to bottom, each an equal part, green when added, blue when
+// rewritten, and a short red mark where lines were deleted among them (or since the block before).
+// Nothing when none changed.
+function changeBar(t, ch, b, from, last) {
+  const parts = [];
+  for (let n = from; n <= b.end; n++) {
+    if (ch.removed.has(n)) parts.push("-");
+    if (n >= b.start) parts.push(ch.added.has(n) ? "+" : ch.changed.has(n) ? "~" : " ");
+  }
+  // The last block also takes what was deleted after it, to the end of the file.
+  if (last && [...ch.removed.keys()].some((n) => n > b.end)) parts.push("-");
+  if (!parts.some((x) => x !== " ")) return null;
+  return v_flex().absolute().left(-12).top(2).bottom(2).w(3)
+    .children(parts.map((x) => x === "-" ? div().flex_none().h(3).bg(t.ansi1) : div().flex_1().min_h(1).when(x !== " ", (el) => el.bg(x === "+" ? t.ansi2 : t.ansi4))));
+}
+
+// The bar of a block with old lines, in a lane wider than it in the gutter: the pointer on the lane shows
+// the old lines (oldCard) beside the block. A press there stays there (it doesn't pick the block).
+const LANE = 20;
+function barHover(v, t, bar, k, old) {
+  const p = v.preview;
+  const on = p.oldAt?.k === k;
+  return div().id(`pvbar-${k}`).absolute().left(-LANE).top(0).bottom(0).w(LANE - 4).rounded(R.sm)
+    .when(on, (el) => el.bg(t.hover))
+    .on_mouse_move((e, cx) => {
+      if (!p.paneBox || (on && p.oldAt.block.y === e.bounds.y)) return;
+      // The card goes by the block's box: the lane's, moved right by the lane.
+      p.oldAt = { k, groups: old, block: { ...e.bounds, x: e.bounds.x + LANE * (Number(settings().zoom) || 1) }, pane: p.paneBox };
+      cx.notify();
+    })
+    .on_hover((hovered, cx) => { if (!hovered && p.oldAt?.k === k) { p.oldAt = null; cx.notify(); } })
+    .on_click((_e, cx) => cx.stop_propagation())
+    .child(bar.left(LANE - 12));
+}
+
+// The diff's groups in a block (those since the block before; the last block also takes those after
+// it), when one of them deleted a line: what the card shows. Else none.
+function blockGroups(ch, b, from, last) {
+  const list = ch.groups.filter((g) => g.at >= from && (g.at <= b.end || last));
+  return list.some((g) => g.dels.length) ? list : [];
+}
+
+// What the pointer on a rewritten block's bar shows: the block's changes as the diff has them, the
+// lines before (red) over the lines after (green), and in a rewritten line the words that changed
+// marked brighter. Under the block (over it when the block is low in the pane). `at` is the block's box
+// and the pane's, as the pointer last reported them. The card has no handlers, so the pointer goes
+// through it to the blocks below and their hovers.
+const CARD_MAX = 40;
+function oldCard(t, at) {
+  const { groups, block: b, pane } = at;
+  const left = unzoom(b.x - pane.x), top = unzoom(b.y - pane.y), bottom = unzoom(b.y + b.height - pane.y), h = unzoom(pane.height);
+  // Each line its pieces; a rewritten one (a deleted line and the added one in its place) is compared.
+  const rows = [];
+  groups.forEach((g, k) => {
+    const pairs = g.dels.map((d, i) => (i < g.adds.length ? wordDiff(d, g.adds[i]) : null));
+    if (k > 0) rows.push(null);
+    g.dels.forEach((d, i) => rows.push({ sign: "−", color: t.ansi1, pieces: pairs[i]?.[0] ?? [{ text: d, hit: false }] }));
+    g.adds.forEach((a, i) => rows.push({ sign: "+", color: t.ansi2, pieces: pairs[i]?.[1] ?? [{ text: a, hit: false }] }));
+  });
+  const shown = rows.slice(0, CARD_MAX);
+  // Pieces broken into words, so a long line wraps between them.
+  const line = (r) => h_flex().flex_1().min_w(0).flex_wrap().pr(6)
+    .children(r.pieces.flatMap((pc) => tokens(pc.text).map((w) => div().flex_none().when(pc.hit, (el) => el.bg(r.color + "66").rounded(2)).child(w))));
+  const card = v_flex().absolute().left(Math.max(8, left)).w(640).p(8).gap(6).rounded(R.md).border(1).border_color(t.border).bg(t.popover).shadow_md()
+    .child(div().text_size(11).text_color(t.dim).child(L("変更前と変更後", "Before and after")))
+    .child(v_flex().rounded(R.sm).overflow_hidden().font_family(settings().font_family ?? "JetBrains Mono").text_size(12).text_color(t.foreground)
+      .children(shown.map((r) => (r ? h_flex().items_start().bg(r.color + "1f")
+        .child(div().flex_none().w(16).text_color(r.color).child(r.sign))
+        .child(r.pieces.some((pc) => pc.text) ? line(r) : div().child(" "))
+        : div().h(1).my(3).bg(t.border)))))
+    .when(rows.length > CARD_MAX, (el) => el.child(div().text_size(11).text_color(t.dim).child(L(`ほか ${rows.length - CARD_MAX} 行`, `${rows.length - CARD_MAX} more lines`))));
+  return bottom < h / 2 ? card.top(bottom + 4) : card.bottom(h - top + 4);
+}
+
 function mdView(v, t, items) {
   const p = v.preview;
+  const ch = changes(v);
   // The blocks are the scroll area's own children, so a comment's block can be scrolled to (reveal).
   return v_flex().id("pv-md").size_full().overflow_y_scroll().track_scroll(v.previewScroll).px(28).py(20).gap(2).text_size(14).text_color(t.foreground)
+      // Scrolling moves the blocks from under the card: it goes until the pointer moves again.
+      .on_scroll_wheel((_e, cx) => { if (p.oldAt) { p.oldAt = null; cx.notify(); } })
       .children(p.blocks.map((b, k) => {
         const on = p.sel && p.sel.start === b.start && p.sel.end === b.end;
         const here = hasComment(items, b.start, b.end);
+        const from = k === 0 ? 1 : p.blocks[k - 1].end + 1, last = k === p.blocks.length - 1;
+        const bar = changeBar(t, ch, b, from, last);
+        const old = bar ? blockGroups(ch, b, from, last) : [];
         return div().id(`pvb-${k}`).flex_none().max_w(920).relative().pl(8 + b.indent * 20).pr(36).py(4).rounded(R.sm).border(1)
           .border_color(on ? t.accent : "#00000000").when(on, (el) => el.bg(t.accent + "14"))
           .cursor_pointer().hover((s) => s.border_color(t.input))
           .tooltip(`${lineLabel(b.start, b.end)} ${L("にコメント", "· comment")}`)
           .on_click((_e, cx) => { pick(v, b.start, b.end, lineLabel(b.start, b.end)); cx.notify(); })
           .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, (v.previewPaneW ?? 900) - 420) : b.code ? codeBlock(t, b, `pvcode-${p.key}-${k}`) : mdText(v, `pvmd-${p.key}-${k}`, b.text))
-          .when(here.length > 0, (el) => el.child(pin(t, here, 6, 4)));
+          .when(here.length > 0, (el) => el.child(pin(t, here, 6, 4)))
+          .when(Boolean(bar) && !old.length, (el) => el.child(bar))
+          .when(old.length > 0, (el) => el.child(barHover(v, t, bar, k, old)));
       }));
 }
 

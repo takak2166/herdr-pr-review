@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## Unreleased
+
+- A long diff draws as fast as a short one: only the rows on screen are drawn. A diff of up to 1,500
+  rows was drawn whole, and a large one could be cut short while drawing. The `+` on each line, a drag
+  across lines, text selection and the `Copy` chip on a card now work on every diff; a longer one had
+  no selection and no chip.
+
 ## v0.8.0 — 2026-12-04
 
 - Pressing a comment in the Markdown preview's list scrolls the preview to its lines, their block at

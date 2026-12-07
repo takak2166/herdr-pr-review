@@ -167,7 +167,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   per head commit in `data/pr-review/research/`, with the agent, the models that answered (as the agent names them; Cursor's from its
   `stream-json` `init` event, Codex's from `~/.codex/config.toml` when none was asked for) and the linked
   documents (the button's tip says how many were read).
-  `コピー` on a box (only where rows can hold controls: files of up to 1500 rows), `下調べをコピー` in
+  `コピー` on a box, `下調べをコピー` in
   the comment box opened from one, and `全部コピー` in the header copy findings as text, most severe
   first: `path:line [severity · kind] title`, its points, its grounds; all of them start with the
   pull request.
@@ -209,10 +209,11 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   `settings().zoom` before comparing with layout sizes (text columns, the `+` hit area).
 - An input's placeholder can't change after it is made: draw the hint behind an empty input instead,
   so it follows the language.
-- Virtual list rows take no handlers and repaint on hover only when the list re-renders: files up to
-  1500 rows are drawn whole (per-row hover, drag, selection); longer ones use a virtual list without
-  selection and with the `+` shown only near the gutter. A handler on anything inside a
-  row (the blame tag too) makes the whole list draw nothing: draw plain text there.
+- Virtual list rows take no handlers and repaint on hover only when the list re-renders. The diff is
+  always a virtual list: its pane finds the row under the pointer from the rows' heights and the
+  list's `offset().y` (layout px, the pointer unzoomed), for the `+`, drags, selection and the `コピー`
+  chip (told from a press on its card by where it lands). A handler on anything inside a row (the
+  blame tag too) makes the whole list draw nothing: draw plain text there.
 - `TextEncoder` does not exist in this runtime: decode git's octal-quoted paths via percent-encoding
   and `decodeURIComponent`.
 - Cut lines over 1000 columns before untabbing; minified files otherwise stall the regex.

@@ -93,10 +93,11 @@ const ONE_X0 = 104, HALF_X0 = 92, PLUS_W = 24, CODE_X0 = 60;
 // an element's width, back into the layout's own pixels before it is compared with them.
 const unzoom = (v) => (v == null ? v : v / (Number(settings().zoom) || 1));
 const localOf = (e) => (e.local_position ? { x: unzoom(e.local_position.x), y: unzoom(e.local_position.y) } : null);
-// A file of up to this many rows is drawn whole, so each line can follow the pointer (the + shows on the
-// line under it, and a drag from a + across lines makes a multi-line comment). A longer file is drawn
-// as a list of what is on screen, where the + shows only when the pointer is on it.
+// A file of up to this many lines is drawn whole in the code view, so a drag over its text selects it;
+// a longer file is drawn as a list of what is on screen. (The diff is always such a list.)
 const PLAIN_MAX = 1500;
+// How wide the Copy chip on a draft's or a finding's card is, for telling a press on it from one on the card.
+const CHIP_W = 52;
 // Tabs to spaces for the code view (the diff does this when it reads the patch).
 const untabLine = (text) => (text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4)) : text);
 const IDENT = /[A-Za-z0-9_$]/;
@@ -324,7 +325,6 @@ export default class PrReview extends View {
     this.forward = [];
     this.candidates = null;
     this.diffScroll = VirtualListScrollHandle.new();
-    this.plainScroll = ScrollHandle.new();
     // Where the Markdown preview is scrolled (preview.js): its blocks are the area's children.
     this.previewScroll = ScrollHandle.new();
     // Text selected by dragging over the lines of the diff or the code (Cmd+C copies it):
@@ -344,6 +344,7 @@ export default class PrReview extends View {
     this.dragged = false;
     this.codeAt = 0;
     this.pressX = null;
+    this.pressY = null;
     this.pressW = null;
     // The name whose every use in the diff is marked (right-click a name to set it).
     this.mark = null;
@@ -1468,6 +1469,9 @@ export default class PrReview extends View {
     }
     this.rows = rows;
     this.sizes = sizes;
+    // Where each row starts down the list, and (last) where the list ends: for finding the row under the pointer.
+    this.tops = [0];
+    for (const size of sizes) this.tops.push(this.tops[this.tops.length - 1] + size);
     // Side by side, the two halves share the pane (a long line is cut at its half's edge);
     // in one column the pane scrolls sideways to the longest line.
     this.width = split ? 300 : Math.max(300, (widest + 1) * HIT_W + ONE_X0 + 16);
@@ -1498,10 +1502,36 @@ export default class PrReview extends View {
     this.startDraft(row);
   }
 
-  // Brings a row of the diff into view, however the diff is drawn now.
+  // Brings a row of the diff into view.
   scrollDiff(i) {
-    if (this.rows.length <= PLAIN_MAX) this.plainScroll.scroll_to_item(i);
-    else this.diffScroll.scroll_to_item(i, i === 0 ? "top" : "center");
+    this.diffScroll.scroll_to_item(i, i === 0 ? "top" : "center");
+  }
+
+  // The row of the diff `py` down its pane, and how far down that row: the list's rows take no
+  // handlers of their own, so the pane works out which one the pointer is on. Null below the last.
+  rowAt(py) {
+    const tops = this.tops ?? [0], y = this.diffScroll.offset().y + py;
+    if (!(y >= 0) || y >= tops[tops.length - 1]) return null;
+    let lo = 0, hi = tops.length - 2;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (tops[mid] <= y) lo = mid; else hi = mid - 1;
+    }
+    return { i: lo, y: y - tops[lo] };
+  }
+
+  // A press on the Copy chip of row `i`'s card (a draft or a finding) copies it. True when it did.
+  copyPressed(i, cx) {
+    const row = this.rows[i];
+    if (row?.kind !== "draft" && row?.kind !== "finding") return false;
+    // The chip ends at the card's right edge, inside its padding (8) and border (1); the card starts
+    // 58 in and is commentWidth() wide, a reply's indent taken off its width. It sits on the heading,
+    // under the row's padding (4), the border and the card's padding (4).
+    const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY;
+    if (x == null || y == null || x < right - CHIP_W || x > right || y < 9 || y > 27) return false;
+    if (row.kind === "finding") this.copyFindings([row.finding], cx);
+    else this.copyDrafts([row.draft], cx);
+    return true;
   }
 
   // The line of a row a + belongs to: the row itself, or one side of a side-by-side row.
@@ -2310,7 +2340,7 @@ export default class PrReview extends View {
           .child(plus(Boolean(r), left ? "l" : "r"))
           .child(div().w(40).h(ROW_H).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
           .child(div().w(8).h(ROW_H).flex_none().text_color(left ? t.ansi1 : t.ansi2).child(changed ? r.kind : ""))
-          .child(v_flex().flex_1().min_w(0).when(Boolean(r) && this.rows.length <= PLAIN_MAX, (e) => e.cursor_text()).children(pieces.map((p, k) => h_flex().h(ROW_H).flex_none().whitespace_nowrap().overflow_hidden()
+          .child(v_flex().flex_1().min_w(0).when(Boolean(r), (e) => e.cursor_text()).children(pieces.map((p, k) => h_flex().h(ROW_H).flex_none().whitespace_nowrap().overflow_hidden()
             .children(p.length ? this.codeLine(p, t, r ? this.selIn(left ? "l" : "r", i, starts[k], p.reduce((m, sg) => m + [...sg.text].length, 0)) : null) : [div().child(" ")]))));
       };
       return h_flex().w_full().h(this.sizes[i]).flex_none().items_start()
@@ -2346,27 +2376,26 @@ export default class PrReview extends View {
           .child(div().flex_none().text_color(t.dim).child(L("クリックで開く", "click to open"))));
     }
     if (kind === "thread" || kind === "draft" || kind === "finding") {
-      // A copy chip on a finding's or a draft's card, where a row may hold controls (a virtual list's
-      // rows can't: there the comment box opened from the card has the same button).
-      const copy = (id, act) => this.rows.length <= PLAIN_MAX ? div().id(id).flex_none().px(6).h(16).flex().items_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
-        .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("ファイルと行つきでコピー", "Copy, with the file and line"))
-        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); act(cx); }).child(L("コピー", "Copy")) : null;
+      // A copy chip on a finding's or a draft's card. The list's rows take no handlers: a press on it is
+      // told from one on the card by where it lands (copyPressed), so it is CHIP_W wide.
+      const copy = (id) => div().id(id).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
+        .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).child(L("コピー", "Copy"));
       if (kind === "finding") {
         const f = row.finding, color = findingColor(f, t);
         const who = `${L("下調べ", "Research")} · ${findingLabel(f, this.research?.mine)} · ${this.research?.mine ? L("クリックでセルフコメントの下書きにする", "click to draft a comment of your own") : L("クリックでコメントの下書きにする", "click to draft a comment")}`;
-        return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: copy(`finding-copy-${i}`, (cx) => this.copyFindings([f], cx)) });
+        return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: copy(`finding-copy-${i}`) });
       }
       const mine = kind === "draft";
       const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${row.old ? `${oldLine(row.comment.line)} · ` : ""}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
       const indent = mine && row.draft.reply ? 24 : 0;
-      return this.commentBox(row, i, t, mine ? { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`, (cx) => this.copyDrafts([row.draft], cx)) } : { who, color: t.input, title: t.muted, bg: t.surface, indent });
+      return this.commentBox(row, i, t, mine ? { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) } : { who, color: t.input, title: t.muted, bg: t.surface, indent });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .when(this.inRange(row), (e) => e.bg(t.accent + "2e"))
       .child(plus(row.line != null))
       .child(div().w(40).flex_none().text_right().text_color(t.dim).child(row.number === undefined ? "" : String(row.number)))
       .child(div().w(8).flex_none().text_color(kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : t.dim).child(kind === "+" || kind === "-" ? kind : ""))
-      .child(h_flex().flex_1().min_w(0).whitespace_nowrap().overflow_hidden().when(["+", "-", " "].includes(kind) && this.rows.length <= PLAIN_MAX, (e) => e.cursor_text()).children(this.codeLine(row.segs ?? [{ text: row.empty ? emptyText(row.empty) : row.text, kind: null }], t, this.selIn("one", i))));
+      .child(h_flex().flex_1().min_w(0).whitespace_nowrap().overflow_hidden().when(["+", "-", " "].includes(kind), (e) => e.cursor_text()).children(this.codeLine(row.segs ?? [{ text: row.empty ? emptyText(row.empty) : row.text, kind: null }], t, this.selIn("one", i))));
   }
 
   // A comment, a draft or a finding in the diff: a box under its line, its heading and then its
@@ -2431,7 +2460,7 @@ export default class PrReview extends View {
             .on_click((_e, cx) => { this.mark = null; cx.notify(); }).child(ico("x", 12, t.muted))));
       })
       .when(this.codeBusy, (el) => el.child(this.busyChip(t)))
-      .when(!this.codeBusy && this.view !== "preview" && !this.mark && !this.selRange(), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(this.rows.length <= PLAIN_MAX ? L("名前をクリックでハイライト・ドラッグで文字を選択・+ でコメント（ドラッグで複数行）", "Click a name to highlight · drag to select · + to comment (drag for several lines)") : L("名前をクリックでハイライト・行頭の + でコメント", "Click a name to highlight · + at a line's start to comment"))))
+      .when(!this.codeBusy && this.view !== "preview" && !this.mark && !this.selRange(), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("名前をクリックでハイライト・ドラッグで文字を選択・+ でコメント（ドラッグで複数行）", "Click a name to highlight · drag to select · + to comment (drag for several lines)"))))
       .child(this.selChip(t))
       .when(this.view !== "preview" && this.oneSided(f), (el) => el.child(div().id("file-split-off").flex_none().px(8).h(22).flex().items_center().text_size(12).text_color(t.dim)
         .tooltip(L(`${f.added ? "追加されたファイル" : f.deleted ? "削除されたファイル" : f.del === 0 ? "追加だけの変更" : "削除だけの変更"}は片側しかないので、1 列で表示します。`, `${f.added ? "An added file" : f.deleted ? "A deleted file" : f.del === 0 ? "A change with only additions" : "A change with only deletions"} has one side, so it is shown unified.`)).child(L("1 列で表示", "Unified"))))
@@ -2662,64 +2691,60 @@ export default class PrReview extends View {
             })
             // Pinned to the pane's edges: a percentage height has nothing definite to measure here.
             .child(div().id("pr-diff-x").absolute().inset_0().overflow_x_scrollbar()
-              // Where the press lands across the row (the list reports only which row).
               .child(div().id("pr-diff-content").w_full().min_w(this.width).h_full()
-                .on_mouse_down("left", (e) => { this.pressX = unzoom(e.local_position?.x) ?? null; this.pressW = unzoom(e.bounds?.width) ?? null; this.pressShift = Boolean(e.modifiers?.shift); })
-                // Over the start of the lines (where the + is), each move of a few pixels redraws the
-                // list so the + under the pointer shows; elsewhere nothing is redrawn.
+                // The list's rows take no handlers, so the pane finds the row under the pointer itself
+                // (rowAt). A press on a + starts a drag (letting go on another line makes the comment
+                // span them); a press on the text starts selecting it.
+                .on_mouse_down("left", (e, cx) => {
+                  const p = localOf(e);
+                  // A drag or a selection that ended off the row it began on left no click to clear these.
+                  this.dragged = false; this.selDone = false;
+                  this.pressX = p?.x ?? null; this.pressW = unzoom(e.bounds?.width) ?? null; this.pressShift = Boolean(e.modifiers?.shift);
+                  const at = p ? this.rowAt(p.y) : null;
+                  this.pressY = at?.y ?? null;
+                  const row = at ? this.rows[at.i] : null;
+                  if (!row || !["pair", "+", "-", " "].includes(row.kind)) { if (this.sel) { this.sel = null; cx.notify(); } return; }
+                  const half = ((this.pressW ?? 0) - 1) / 2;
+                  const side = row.kind === "pair" ? (p.x < half ? "l" : "r") : "one";
+                  const x = side === "r" ? p.x - half - 1 : p.x;
+                  if (x < PLUS_W) { if (this.sideOf(at.i, side)?.line != null) this.drag = { from: at.i, to: at.i, side }; return; }
+                  this.startSel(side, at.i, x, at.y);
+                  cx.notify();
+                })
+                // The row under the pointer shows its +, and is where a drag from a + or a selection
+                // has got to (on the side it began). Over the start of the lines, each move of a few
+                // pixels redraws the list so the + under the pointer shows; elsewhere only a new row does.
                 .on_mouse_move((e, cx) => {
                   const p = localOf(e);
                   if (!p) return;
                   const half = ((unzoom(e.bounds?.width) ?? 0) - 1) / 2;
-                  const at = this.split ? (p.x < half ? p.x : p.x - half - 1) : p.x;
-                  const key = at < PLUS_W ? `${p.x < half ? "l" : "r"}${Math.floor(p.y / 6)}` : null;
-                  if (key === this.hoverKey) return;
-                  this.hoverKey = key;
-                  cx.notify();
+                  const at = this.rowAt(p.y), i = at?.i ?? null;
+                  let moved = false;
+                  if (i !== this.hoverRow) { this.hoverRow = i; if (this.drag && i != null) this.drag.to = i; moved = true; }
+                  const s = this.sel;
+                  if (s?.active && at && this.moveSel(at.i, s.side === "r" ? p.x - half - 1 : s.side === "l" ? Math.min(p.x, half) : p.x, at.y)) moved = true;
+                  const x = this.split ? (p.x < half ? p.x : p.x - half - 1) : p.x;
+                  const key = x < PLUS_W ? `${p.x < half ? "l" : "r"}${Math.floor(p.y / 6)}` : null;
+                  if (key !== this.hoverKey) { this.hoverKey = key; moved = true; }
+                  if (moved) cx.notify();
                 })
+                .on_hover((on, cx) => { if (!on && this.hoverRow != null) { this.hoverRow = null; cx.notify(); } })
                 // A drag that started on a + ends wherever the button is let go; so does a selection.
                 .on_mouse_up("left", (_e, cx) => {
                   if (this.drag) { this.dragged = this.endDrag(); cx.notify(); }
                   if (this.sel?.active) { this.endSel(); cx.notify(); }
                 })
-                .when(this.rows.length <= PLAIN_MAX, (el) => el.child(v_flex().id("pr-diff").size_full().overflow_y_scroll().track_scroll(this.plainScroll)
-                  .children(this.rows.map((row, i) => div().id(`dr-${pr.url}-${i}`).flex_none()
-                    .on_hover((on, cx) => {
-                      if (on) { this.hoverRow = i; if (this.drag) this.drag.to = i; cx.notify(); }
-                      else if (this.hoverRow === i) { this.hoverRow = null; cx.notify(); }
-                    })
-                    .on_mouse_down("left", (e, cx) => {
-                      // A press on a + starts a drag; letting go on another line makes the comment span them.
-                      // A press on the text starts selecting it.
-                      const x = unzoom(e.local_position?.x);
-                      if (x == null || !["pair", "+", "-", " "].includes(row.kind)) { this.sel = null; cx.notify(); return; }
-                      const half = ((unzoom(e.bounds?.width) ?? 0) - 1) / 2;
-                      const side = row.kind === "pair" ? (x < half ? "l" : "r") : "one";
-                      const at = side === "r" ? x - half - 1 : x;
-                      if (at < PLUS_W) { if (this.sideOf(i, side)?.line != null) this.drag = { from: i, to: i, side }; return; }
-                      this.startSel(side, i, at, unzoom(e.local_position?.y));
-                      cx.notify();
-                    })
-                    // While selecting, the pointer over a line moves the selection's end (on the side it began).
-                    .on_mouse_move((e, cx) => {
-                      const s = this.sel, p = localOf(e);
-                      if (!s?.active || !p) return;
-                      const half = ((unzoom(e.bounds?.width) ?? 0) - 1) / 2;
-                      const x = s.side === "r" ? p.x - half - 1 : s.side === "l" ? Math.min(p.x, half) : p.x;
-                      if (this.moveSel(i, x, p.y)) cx.notify();
-                    })
-                    .on_click((_e, cx) => {
-                      if (this.dragged) { this.dragged = false; return; }
-                      if (this.selDone) { this.selDone = false; return; }
-                      this.pressRow(i);
-                      cx.notify();
-                    })
-                    .child(this.diffRow(row, i, t))))))
-                .when(this.rows.length > PLAIN_MAX, (el) => el.child(v_virtual_list("pr-diff", this.rows.length, this.sizes, (i) => `${pr.url}-${i}`,
+                // Only the rows on screen are drawn, so a long diff draws as fast as a short one.
+                .child(v_virtual_list("pr-diff", this.rows.length, this.sizes, (i) => `${pr.url}-${i}`,
                 (range) => this.rows.slice(range.start, range.end).map((row, k) => this.diffRow(row, range.start + k, t)))
-                // Rows of a virtual list take no handlers of their own: the list reports which row was pressed.
-                .on_item_click((key, cx) => { this.pressRow(Number(key.slice(key.lastIndexOf("-") + 1))); cx.notify(); })
-                .track_scroll(this.diffScroll).size_full()))))
+                .on_item_click((key, cx) => {
+                  if (this.dragged) { this.dragged = false; return; }
+                  if (this.selDone) { this.selDone = false; return; }
+                  const i = Number(key.slice(key.lastIndexOf("-") + 1));
+                  if (!this.copyPressed(i, cx)) this.pressRow(i);
+                  cx.notify();
+                })
+                .track_scroll(this.diffScroll).size_full())))
             .child(Scrollbar.vertical("pr-diff").viewport_from_layout().absolute().inset_0())
             .when(this.diffBusy, (e) => e.child(div().absolute().top(10).left(14).text_color(t.dim).child(L("差分を読み込み中…", "Loading the diff…"))))
             .when(!this.diffBusy && this.rows.length === 0 && !this.note, (e) => e.child(div().absolute().top(10).left(14).text_color(t.dim).child(L("この PR には表示できる差分がありません。", "This pull request has no diff to show."))))))

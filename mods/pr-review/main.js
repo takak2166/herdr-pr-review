@@ -9,9 +9,9 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
-import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, setShared, nextCommand, checking, knownAgents } from "herdr";
+import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents } from "herdr";
 import * as fs from "fs/promises";
-import { searchPrs, prDetail, prDiff, submitReview, postReply, slackThreads, viewedFiles, setViewed } from "./github.js";
+import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, slackThreads, viewedFiles, setViewed } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
@@ -720,6 +720,24 @@ export default class PrReview extends View {
     this.cols.length = 1;
     this.colAt = 0;
     if (this.sel?.side === "code") this.sel = null;
+  }
+
+  // A pull request another screen asked for (the map's PR chips: `pr-review.open` = { url, at }).
+  // Only a fresh ask counts, so a reload doesn't open it again. One not in the lists (merged, or
+  // neither yours nor asked of you) is read on its own.
+  openAsked(cx) {
+    const ask = shared("pr-review.open");
+    if (!ask || ask.at <= (this.openedAt ?? 0) || Date.now() - ask.at >= 60000) return;
+    this.openedAt = ask.at;
+    // Picked after this render: picking makes input states and scroll handles, which a render can't.
+    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
+      try {
+        const pr = this.all?.get(ask.url) ?? await onePr(ask.url);
+        if (this.openedAt === ask.at) { this.pick(pr, cx); cx.notify(); }
+      } catch (e) {
+        notify({ title: L("PR を開けませんでした", "Could not open the pull request"), body: String(e?.message ?? e).slice(0, 200), level: "warning" });
+      }
+    }));
   }
 
   pick(pr, cx) {
@@ -2849,6 +2867,7 @@ export default class PrReview extends View {
   draw(cx) {
     const t = theme();
     if (this.role === "chat-head") return this.chatHead(t);
+    this.openAsked(cx);
     ensurePreview(this, cx);
     ensureTests(this, cx);
     return div().id("review-root").flex().flex_row().size_full().min_h(0).bg(t.canvas).text_color(t.foreground)

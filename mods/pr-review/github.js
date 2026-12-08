@@ -60,6 +60,15 @@ const slim = (n) => ({
   mine: n.viewerDidAuthor,
 });
 
+const ONE = `query($url: URI!) { resource(url: $url) { ... on PullRequest { ${PR_FIELDS} } } }`;
+
+/** One pull request by its URL, as the lists carry it, whether open or not. */
+export async function onePr(url) {
+  const n = JSON.parse(await gh(["api", "graphql", "-f", `query=${ONE}`, "-f", `url=${url}`])).data.resource;
+  if (!n?.url) throw new Error(L(`PR が見つかりません: ${url}`, `No pull request at ${url}`));
+  return slim(n);
+}
+
 /** Open pull requests matching a GitHub search (`is:pr is:open` is added), up to `limit`.
  *  Returns `{ prs, total }`; `total` above `prs.length` means the list was cut. */
 export async function searchPrs(query, limit = 100) {

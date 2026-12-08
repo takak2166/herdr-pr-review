@@ -210,6 +210,21 @@ export async function postReply(pr, to, body) {
   return JSON.parse(await gh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/comments/${to}/replies`, "-f", `body=${body}`], 60000));
 }
 
+/** Deletes one of the pull request's line comments (GitHub lets only its author do it). */
+export async function deleteComment(pr, id) {
+  await gh(["api", "--method", "DELETE", `repos/${pr.repo}/pulls/comments/${id}`], 60000);
+}
+
+/** Rewrites one of the pull request's line comments (GitHub lets only its author do it). */
+export async function editComment(pr, id, body) {
+  await gh(["api", "--method", "PATCH", `repos/${pr.repo}/pulls/comments/${id}`, "-f", `body=${body}`], 60000);
+}
+
+/** The login `gh` is signed in as: whose comments are yours. */
+export async function viewerLogin() {
+  return (await gh(["api", "user", "--jq", ".login"])).trim();
+}
+
 /** The commit the pull request's diff is taken from: where its branch left the base branch (GitHub's
  *  diff of a pull request is against this merge base, not the base branch's latest commit). */
 export async function mergeBase(pr) {

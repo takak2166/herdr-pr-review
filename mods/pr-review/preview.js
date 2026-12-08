@@ -628,7 +628,15 @@ function commentList(v, t, items, old) {
   const p = v.preview;
   const md = (id, text) => div().text_size(12).text_color(t.foreground).child(mdText(v, id, text.length > 1500 ? `${text.slice(0, 1500)}…` : text));
   const small = (id, label, act) => div().id(id).flex_none().px(8).h(20).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_size(11).text_color(t.muted)
-    .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { cx.stop_propagation(); act(); cx.notify(); }).child(label);
+    .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { cx.stop_propagation(); act(cx); cx.notify(); }).child(label);
+  // A comment of yours: Edit opens it in the comment box, Delete asks once more before deleting it.
+  const own = (c) => {
+    if (!v.deletable({ kind: "thread", comment: c })) return [];
+    const armed = v.deleteArmed === c.id, busy = v.deleting === c.id;
+    return [small(`pv-cedit-${c.id}`, L("編集", "Edit"), () => v.startEdit(c)),
+      small(`pv-cdel-${c.id}`, busy ? L("削除中…", "Deleting…") : armed ? L("もう一度押すと削除", "Press again to delete") : L("削除", "Delete"), (cx) => v.deletePressed(c, cx))
+        .text_color(armed ? t.background : t.ansi1).when(armed, (el) => el.bg(t.ansi1).border_color(t.ansi1))];
+  };
   // A comment pressed: its lines are selected and the preview goes to them.
   const select = (it, cx) => { p.sel = { start: it.start, end: it.line }; reveal(v, it.start, cx); };
   const draftRow = ({ d, index }, key) => v_flex().gap(4).pl(8).border_l(2).border_color(t.muted)
@@ -660,7 +668,9 @@ function commentList(v, t, items, old) {
     }
     return card
       .children(it.list.map((c, j) => v_flex().gap(2).when(j > 0, (el) => el.pl(8))
-        .child(div().text_size(11).font_medium().text_color(t.muted).child(`@${c.user}`))
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(`@${c.user}`))
+          .children(own(c)))
         .child(md(`pv-t-${c.id}`, c.body))))
       .children((it.drafts ?? []).map((x, j) => draftRow(x, `${key}-${j}`)))
       .child(h_flex().gap(6).child(div().flex_1())

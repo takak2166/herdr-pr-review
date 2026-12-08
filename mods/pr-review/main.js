@@ -11,7 +11,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents } from "herdr";
 import * as fs from "fs/promises";
-import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, slackThreads, viewedFiles, setViewed } from "./github.js";
+import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
@@ -99,6 +99,8 @@ const localOf = (e) => (e.local_position ? { x: unzoom(e.local_position.x), y: u
 const PLAIN_MAX = 1500;
 // How wide the Copy chip on a draft's or a finding's card is, for telling a press on it from one on the card.
 const CHIP_W = 52;
+// The space between a comment's Edit and Delete chips.
+const CHIP_GAP = 4;
 // Tabs to spaces for the code view (the diff does this when it reads the patch).
 const untabLine = (text) => (text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4)) : text);
 const IDENT = /[A-Za-z0-9_$]/;
@@ -384,6 +386,8 @@ export default class PrReview extends View {
       }
     });
     this.readLists(cx);
+    // Whose comments can be deleted here: yours.
+    cx.spawn(async (cx) => { try { this.login = await viewerLogin(); cx.notify(); } catch {} });
   }
 
   // Keys (keys.json, `pr-review.<command>`) and `herdr-app do` reach the screen through here.
@@ -1591,10 +1595,18 @@ export default class PrReview extends View {
     return { i: lo, y: y - tops[lo] };
   }
 
-  // A press on the Copy chip of row `i`'s card (a draft or a finding) copies it. True when it did.
-  copyPressed(i, cx) {
+  // A press on a chip of row `i`'s card: Copy on a draft or a finding copies it; on a comment of
+  // yours, Delete (at the right) deletes it and Edit (left of it) opens it for rewriting. True when it did.
+  chipPressed(i, cx) {
     const row = this.rows[i];
-    if (row?.kind !== "draft" && row?.kind !== "finding") return false;
+    if (row?.kind !== "draft" && row?.kind !== "finding" && !this.deletable(row)) return false;
+    if (row.kind === "thread") {
+      const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY;
+      if (x == null || y == null || y < 9 || y > 27) return false;
+      if (x >= right - CHIP_W && x <= right) { this.deletePressed(row.comment, cx); return true; }
+      if (x >= right - 2 * CHIP_W - CHIP_GAP && x <= right - CHIP_W - CHIP_GAP) { this.startEdit(row.comment); return true; }
+      return false;
+    }
     // The chip ends at the card's right edge, inside its padding (8) and border (1); the card starts
     // 58 in and is commentWidth() wide, a reply's indent taken off its width. It sits on the heading,
     // under the row's padding (4), the border and the card's padding (4).
@@ -1603,6 +1615,35 @@ export default class PrReview extends View {
     if (row.kind === "finding") this.copyFindings([row.finding], cx);
     else this.copyDrafts([row.draft], cx);
     return true;
+  }
+
+  // A comment GitHub has that you wrote, which you can delete.
+  deletable(row) {
+    return row?.kind === "thread" && Boolean(this.login) && row.comment.user === this.login;
+  }
+
+  // Deletes a comment of yours from GitHub. The first press arms it, the second deletes: it can't be
+  // undone. The comments are read again to show it gone.
+  deletePressed(c, cx) {
+    const pr = this.picked;
+    if (!pr || this.deleting) return;
+    if (this.deleteArmed !== c.id) { this.deleteArmed = c.id; this.rebuild(); return; }
+    this.deleteArmed = null;
+    this.deleting = c.id;
+    this.rebuild();
+    cx.spawn(async (cx) => {
+      try {
+        await deleteComment(pr, c.id);
+        notify({ title: L("コメントを削除しました", "Comment deleted"), body: `${pr.repoName} #${pr.number} · ${c.path}:${c.line}`, level: "success" });
+        const detail = await prDetail(pr);
+        if (this.picked?.url === pr.url) this.detail = detail;
+      } catch (e) {
+        notify({ title: L("コメントを削除できませんでした", "Could not delete the comment"), body: String(e?.message ?? e).slice(0, 200), level: "warning" });
+      }
+      this.deleting = null;
+      this.rebuild();
+      cx.notify();
+    });
   }
 
   // The line of a row a + belongs to: the row itself, or one side of a side-by-side row.
@@ -1858,6 +1899,39 @@ export default class PrReview extends View {
     this.editor.focus();
   }
 
+  // Opens a comment of yours for rewriting; saving puts the new text on GitHub in its place.
+  startEdit(c) {
+    if (this.compose?.edit === c.id) { this.editor.focus(); return; }
+    this.keepUnsent();
+    this.deleteArmed = null;
+    this.compose = { path: c.path, line: c.line, side: c.side, index: null, edit: c.id, initial: c.body };
+    this.editor.set_value(c.body);
+    this.editor.focus();
+  }
+
+  // Saves the comment being rewritten on GitHub, then reads the comments again to show it.
+  sendEdit(cx) {
+    const c = this.compose, body = this.editor.value().trim(), pr = this.picked;
+    if (!c?.edit || !body || !pr || this.editing) return;
+    this.editing = true;
+    this.composeNote = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await editComment(pr, c.edit, body);
+        if (this.compose === c) { this.compose = null; this.editor.set_value(""); }
+        notify({ title: L("コメントを書き換えました", "Comment edited"), body: `${pr.repoName} #${pr.number} · ${c.path}:${c.line}`, level: "success" });
+        const detail = await prDetail(pr);
+        if (this.picked?.url === pr.url) this.detail = detail;
+      } catch (e) {
+        if (this.compose === c) this.composeNote = `${L("書き換えられませんでした", "The comment was not changed")}: ${String(e?.message ?? e)}`;
+      }
+      this.editing = false;
+      this.rebuild();
+      cx.notify();
+    });
+  }
+
   // Answers a comment GitHub already has: the reply joins the thread that comment is in.
   startReply(row) {
     if (this.compose?.reply === row.root && this.compose.index == null) { this.editor.focus(); return; }
@@ -1873,7 +1947,8 @@ export default class PrReview extends View {
   // as the box opened with it (a draft's own body, a finding's wording) isn't saved again.
   keepUnsent() {
     const c = this.compose, body = this.editor.value().trim();
-    if (c && this.picked && body && body !== (c.initial ?? "").trim()) this.storeDraft();
+    // A comment of yours being rewritten isn't a draft: leaving it drops the rewrite.
+    if (c && !c.edit && this.picked && body && body !== (c.initial ?? "").trim()) this.storeDraft();
     this.compose = null;
   }
 
@@ -1909,6 +1984,7 @@ export default class PrReview extends View {
   }
 
   saveDraft(cx) {
+    if (this.compose?.edit) { this.sendEdit(cx); return; }
     if (!this.storeDraft()) return;
     cx.notify();
   }
@@ -2449,9 +2525,9 @@ export default class PrReview extends View {
     }
     if (kind === "thread" || kind === "draft" || kind === "finding") {
       // A copy chip on a finding's or a draft's card. The list's rows take no handlers: a press on it is
-      // told from one on the card by where it lands (copyPressed), so it is CHIP_W wide.
-      const copy = (id) => div().id(id).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
-        .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).child(L("コピー", "Copy"));
+      // told from one on the card by where it lands (chipPressed), so it is CHIP_W wide.
+      const copy = (id, label = L("コピー", "Copy")) => div().id(id).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
+        .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).child(label);
       if (kind === "finding") {
         const f = row.finding, color = findingColor(f, t);
         const who = `${L("下調べ", "Research")} · ${findingLabel(f, this.research?.mine)} · ${this.research?.mine ? L("クリックでセルフコメントの下書きにする", "click to draft a comment of your own") : L("クリックでコメントの下書きにする", "click to draft a comment")}`;
@@ -2460,7 +2536,16 @@ export default class PrReview extends View {
       const mine = kind === "draft";
       const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${row.old ? `${oldLine(row.comment.line)} · ` : ""}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
       const indent = mine && row.draft.reply ? 24 : 0;
-      return this.commentBox(row, i, t, mine ? { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) } : { who, color: t.ansi4 + "80", title: t.ansi4, bg: t.ansi4 + "2b", indent });
+      if (mine) return this.commentBox(row, i, t, { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) });
+      // A comment of yours: its Delete chip, red and asking once more after the first press.
+      const armed = this.deleteArmed === row.comment.id, busy = this.deleting === row.comment.id;
+      const remove = this.deletable(row) ? h_flex().flex_none().gap(CHIP_GAP)
+        .child(copy(`comment-edit-${i}`, L("編集", "Edit")))
+        .child(div().id(`comment-delete-${i}`).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium()
+          .bg(armed ? t.ansi1 : "#00000000").text_color(armed ? t.background : t.ansi1).cursor_pointer().hover((s) => s.bg(armed ? t.ansi1 : t.ansi1 + "26"))
+          .child(busy ? L("削除中", "Deleting") : armed ? L("もう一度", "Again") : L("削除", "Delete"))) : null;
+      return this.commentBox(row, i, t, { who: armed ? L("もう一度押すと GitHub からこのコメントを削除します（元に戻せません）", "Press again to delete this comment from GitHub (can't be undone)") : who,
+        color: t.ansi4 + "80", title: armed ? t.ansi1 : t.ansi4, bg: t.ansi4 + "2b", indent, action: remove });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .when(this.inRange(row), (e) => e.bg(t.accent + "2e"))
@@ -2583,6 +2668,7 @@ export default class PrReview extends View {
   pressRow(i) {
     const row = this.rows[i];
     if (!row) return;
+    if (this.deleteArmed != null) { this.deleteArmed = null; this.rebuild(); }
     if (row.kind === "draft") { this.startDraft(row.draft, row.index); return; }
     if (row.kind === "thread") { this.startReply(row); return; }
     if (row.kind === "resolved") { this.toggleResolved(row.root); return; }
@@ -2625,9 +2711,9 @@ export default class PrReview extends View {
     const tagOf = () => LABEL.exec(this.editor.value())?.[1] ?? null;
     return v_flex().h(186).flex_none().px(12).py(8).gap(6).border_t(1).border_color(t.accent).bg(t.surface)
       .when(Boolean(this.composeNote), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(this.composeNote)))
-      .when(!this.composeNote && !c.reply && c.index == null && this.view !== "preview", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("+ をドラッグするか、Shift を押しながら別の行の + を押すと、複数行へのコメントになります。", "Drag a + across lines, or Shift-click another line's +, to comment on several lines."))))
+      .when(!this.composeNote && !c.reply && !c.edit && c.index == null && this.view !== "preview", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("+ をドラッグするか、Shift を押しながら別の行の + を押すと、複数行へのコメントになります。", "Drag a + across lines, or Shift-click another line's +, to comment on several lines."))))
       .child(h_flex().gap(6).items_center().text_size(11)
-        .child(div().flex_none().text_color(t.muted).child(`${c.reply ? L(`${c.to ?? ""} への返信・`, `Reply to ${c.to ?? ""} · `) : ""}${c.path.split("/").pop()}:${c.startLine != null ? `${c.startLine}–${c.line}` : c.line}${c.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}`))
+        .child(div().flex_none().text_color(t.muted).child(`${c.reply ? L(`${c.to ?? ""} への返信・`, `Reply to ${c.to ?? ""} · `) : c.edit ? L("コメントを編集・", "Editing your comment · ") : ""}${c.path.split("/").pop()}:${c.startLine != null ? `${c.startLine}–${c.line}` : c.line}${c.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}`))
         .child(div().w(8))
         .children(TAGS.map((tag) => {
           const on = tagOf() === tag.id;
@@ -2647,7 +2733,9 @@ export default class PrReview extends View {
       .child(div().id("composer-box").flex_1().min_h(0).rounded(8).border(1).border_color(t.input).bg(t.background).overflow_hidden()
         .on_mouse_down("left", stop).child(Editor.new(this.editor).size_full()))
       .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(c.reply
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(c.edit
+          ? L("GitHub にあるこのコメントを、書いた文に置き換えます（GitHub に編集履歴が残ります）。", "Replaces this comment on GitHub with what is written here (GitHub keeps the edit history).")
+          : c.reply
           ? L("「返信だけ送る」で、この返信をレビューとは別にすぐ送ります。保存すると下書きになり、レビューと一緒に送ります。", "“Send reply now” posts this reply on its own, outside the review. Saving keeps it as a draft sent with the review.")
           : L("この Mac に下書きとして保存します。「レビューを送信」するまで GitHub には出ません。", "Saved as a draft on this Mac. Nothing reaches GitHub until you submit the review.")))
         .when(c.index != null, (el) => el.child(button("draft-drop", L("削除", "Delete"), false, (_e, cx) => { this.dropDraft(c.index); cx.notify(); })))
@@ -2659,7 +2747,7 @@ export default class PrReview extends View {
         .when(Boolean(c.reply), (el) => el.child(button("reply-send",
           this.replying ? L("送信中…", "Sending…") : this.replyArmed === c ? L("もう一度押すと送信", "Press again to send") : L("返信だけ送る", "Send reply now"),
           this.replyArmed === c, (_e, cx) => this.sendReply(cx))))
-        .child(button("draft-save", L("保存（⌘Enter）", "Save (⌘Enter)"), true, (_e, cx) => this.saveDraft(cx))));
+        .child(button("draft-save", c.edit ? (this.editing ? L("保存中…", "Saving…") : L("GitHub に保存（⌘Enter）", "Save on GitHub (⌘Enter)")) : L("保存（⌘Enter）", "Save (⌘Enter)"), true, (_e, cx) => this.saveDraft(cx))));
   }
 
   section(t, id, title, count, body) {
@@ -2819,7 +2907,7 @@ export default class PrReview extends View {
                   if (this.dragged) { this.dragged = false; return; }
                   if (this.selDone) { this.selDone = false; return; }
                   const i = Number(key.slice(key.lastIndexOf("-") + 1));
-                  if (!this.copyPressed(i, cx)) this.pressRow(i);
+                  if (!this.chipPressed(i, cx)) this.pressRow(i);
                   cx.notify();
                 })
                 .track_scroll(this.diffScroll).size_full())))

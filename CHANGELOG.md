@@ -3,6 +3,22 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## v0.10.0 — 2026-12-08
+
+- A line comment you wrote can be edited and deleted: `Edit` and `Delete` chips on its card in the
+  diff, and `Edit` and `Delete` buttons beside it in the Markdown preview. `Delete` asks once more
+  (the chip turns red) and then deletes the comment on GitHub; it can't be undone. `Edit` opens the
+  comment in the comment box, and saving (⌘Enter) puts the new text on GitHub in its place (GitHub
+  keeps the edit history). Either way the comments are read again from GitHub. Your comments are
+  those of the login `gh` is signed in as.
+- Another mod can open a pull request in the review screen: set the shared `pr-review.open` to
+  `{ url, at: Date.now() }`. An ask under a minute old is picked on the review screen's next draw, so
+  a reload doesn't open it again. A pull request that isn't in the lists, such as a merged one, is
+  read on its own by its URL.
+- Comments from GitHub have a blue card, so they stand apart from the code; they had the same grey
+  as the lines around them. Wrapped comment text breaks a little earlier, and a closing mark
+  (`。`, `、`, `」` and the like) stays at the end of its line instead of starting the next one.
+
 ## v0.9.0 — 2026-12-07
 
 - A long diff draws as fast as a short one: only the rows on screen are drawn. A diff of up to 1,500

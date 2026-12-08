@@ -82,7 +82,7 @@ const MAX_CODE = 400000;
 // draws, so the wrapping is done here, by the width each character takes in the diff's font --
 // and so is the Markdown, as far as it keeps one line one line: quotes, code, bold, headings, lists.
 // Tables, images and diagrams stay as written.
-const CHAR_W = 7, WIDE_W = 12, COMMENT_LINE = 17, COMMENT_MAX_LINES = 120, QUOTE_PAD = 12;
+const CHAR_W = 7.2, WIDE_W = 12, COMMENT_LINE = 17, COMMENT_MAX_LINES = 120, QUOTE_PAD = 12;
 const charW = (ch) => (ch.charCodeAt(0) < 0x2e80 ? CHAR_W : WIDE_W);
 // Where a pointer lands in a line of the diff: the diff's monospace font at 12px is 0.6em a character.
 const HIT_W = 7.2, HIT_WIDE = 12;
@@ -169,6 +169,9 @@ function wrapCode(text, width) {
   return out;
 }
 
+// Punctuation that closes (。、」 and the like): a line doesn't start with it. Other characters break a
+// line one wide character early, so one of these can still end the line.
+const CLOSING = new Set("。、，．・：；？！）」』】〕〉》｝ー…,.:;!?)]}");
 function wrapSpans(list, width, hang = 0) {
   const lines = [[]];
   let used = 0;
@@ -177,7 +180,8 @@ function wrapSpans(list, width, hang = 0) {
     const flush = () => { if (part) { lines.at(-1).push({ ...span, text: part }); part = ""; } };
     for (const ch of span.text) {
       const w = charW(ch);
-      if (used + w > width - (lines.length > 1 ? hang : 0) && (used > 0)) { flush(); lines.push([]); used = 0; }
+      const room = width - (lines.length > 1 ? hang : 0) - (CLOSING.has(ch) ? 0 : WIDE_W);
+      if (used + w > room && (used > 0)) { flush(); lines.push([]); used = 0; }
       part += ch;
       used += w;
     }
@@ -2438,7 +2442,7 @@ export default class PrReview extends View {
       const mine = kind === "draft";
       const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${row.old ? `${oldLine(row.comment.line)} · ` : ""}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
       const indent = mine && row.draft.reply ? 24 : 0;
-      return this.commentBox(row, i, t, mine ? { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) } : { who, color: t.input, title: t.muted, bg: t.surface, indent });
+      return this.commentBox(row, i, t, mine ? { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) } : { who, color: t.ansi4 + "80", title: t.ansi4, bg: t.ansi4 + "2b", indent });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .when(this.inRange(row), (e) => e.bg(t.accent + "2e"))

@@ -185,9 +185,12 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   `supplement` (a choice the code and the description don't explain but a design document or ADR does:
   always `nit`, its comment ready to post, citing the section; any from someone else's pull request are
   dropped), each with a `severity`
-  (`must`: behaves wrongly once merged, even when it looks like a missing reason; `should`: disagrees
-  with what is written or leaves a reader to guess; `nit`: nothing goes wrong if it stays), `path`,
-  `line`, `title`, `points`, `sources` and a draft `comment`. Findings on lines the diff doesn't show
+  (`must`: behaves wrongly in ordinary use once merged; `should`: disagrees with what is written,
+  leaves a reader to guess, or goes wrong only under rare conditions such as simultaneous actions, a
+  screen left open across a day or month, or more items than an API returns; `nit`: nothing goes
+  wrong if it stays; nothing is `must` when the diff changes only documents), `path`, `line`,
+  `title`, `points`, `sources` and a draft `comment`. Problems already in code the pull request
+  doesn't change are left out, unless its change makes them happen or reach further. Findings on lines the diff doesn't show
   are left out; the rest are kept most severe first. Each shows under its line as a box headed
   `下調べ · must · 食い違い`, red for must, blue for should, gray for nits (by kind, red for mismatch
   and blue for unexplained, in research from before severities), with its grounds; nits start folded, as one row headed `下調べ · nits · <kind>` (`補足` for a supplement);

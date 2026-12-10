@@ -148,12 +148,13 @@ ${cut}
 
 設計書や ADR は、上の「PR からリンクされた文書」と、リポジトリの docs/・adr/・design.md・README・CLAUDE.md・AGENTS.md などを検索して読んでください。設計書や ADR に理由が書いてあれば、それで説明は足りています。コードのコメントや PR で書き直すことを求めないでください${mine ? "（unexplained にはせず、レビューの助けになるなら supplement にする）" : ""}。${unread ? "\n\n読めなかった文書があります。その文書で決めていそうなこと（設定値・時刻・回数・方式の理由など）は、unexplained にしないでください。" : ""}
 
-書かないもの: 書き方の好み、一般論の助言、コードがしていることの言い換え、すでにコメント・本文・設計書や ADR で説明されていること${mine ? "（supplement を除く）" : ""}。見つからなければ findings は空で構いません。多くても ${MAX_FINDINGS} 件、must・should・nit の順に。
+書かないもの: 書き方の好み、一般論の助言、コードがしていることの言い換え、すでにコメント・本文・設計書や ADR で説明されていること${mine ? "（supplement を除く）" : ""}、この PR が変えていないコードにもともとある問題（この PR の変更でその問題が新しく起きる・広がる場合は書く）。見つからなければ findings は空で構いません。多くても ${MAX_FINDINGS} 件、must・should・nit の順に。
 
 ## 重さ（severity）
 種類（mismatch・unexplained${mine ? "・supplement" : ""}）とは別に、どれだけ重いかを選んでください。
-- must: マージすると動きが誤るもの。結果やデータが間違う、エラーになる、たどり着けない値や経路がある、同じ直しが要る場所の直し漏れ。理由が書かれていないだけに見えても、動きが誤るなら must。
-- should: 動きは正しいが、PR の本文・設計書・コードのコメントと実装が食い違うもの、理由が書かれておらず読み手が誤解しそうなもの。
+- must: マージすると、ふつうの使い方で動きが誤るもの。結果やデータが間違う、エラーになる、たどり着けない値や経路がある、同じ直しが要る場所の直し漏れ。
+- should: 動きは正しいが、PR の本文・設計書・コードのコメントと実装が食い違うもの、理由が書かれておらず読み手が誤解しそうなもの。まれな条件でだけ動きが誤るもの（同時に操作したとき、画面を開いたまま日付や月をまたいだとき、API の件数の上限を超えたときなど）もここ。
+- 差分が文書（設計書・ADR・README など）だけの PR では、マージしても動きは変わらないので、must にしない。
 - nit: 直さなくても誰も困らないもの。名前、テストの重複や置き場所、リンクや参照の書き漏れ。
 
 ## 各項目の書き方
@@ -185,12 +186,13 @@ Find ${mine ? "three" : "two"} kinds of place in the diff:
 
 Read the documents linked from the description above, and search the repository for design documents and ADRs (docs/, adr/, design.md, README, CLAUDE.md, AGENTS.md, ...). A reason written in a design document or ADR is explanation enough: don't ask for it again in a code comment or on the pull request${mine ? " (not unexplained; a supplement, when it helps the review)" : ""}.${unread ? "\n\nSome documents could not be read. Don't call unexplained what they are likely to decide (the reasons for settings, times, counts, approaches)." : ""}
 
-Leave out: style preferences, general advice, restating what the code does, anything already explained in comments, the description, or a design document or ADR${mine ? " (but for supplement)" : ""}. An empty list is fine. At most ${MAX_FINDINGS}: must first, then should, then nit.
+Leave out: style preferences, general advice, restating what the code does, anything already explained in comments, the description, or a design document or ADR${mine ? " (but for supplement)" : ""}, and problems already in code this pull request doesn't change (unless its change makes them happen or reach further). An empty list is fine. At most ${MAX_FINDINGS}: must first, then should, then nit.
 
 ## Severity
 Apart from the kind (mismatch, unexplained${mine ? ", supplement" : ""}), say how much it matters:
-- must: the code behaves wrongly once merged. Wrong results or data, an error, a value or path that can't be reached, a place left unfixed that needed the same fix. If it behaves wrongly it is must, even when it looks like a missing reason.
-- should: it behaves, but disagrees with the description, a design document or a code comment, or its reason is missing where a reader is likely to get it wrong.
+- must: once merged, the code behaves wrongly in ordinary use. Wrong results or data, an error, a value or path that can't be reached, a place left unfixed that needed the same fix.
+- should: it behaves, but disagrees with the description, a design document or a code comment, or its reason is missing where a reader is likely to get it wrong. Also what goes wrong only under rare conditions (simultaneous actions, a screen left open across a day or month, more items than an API returns).
+- When the diff changes only documents (design documents, ADRs, READMEs), merging changes no behavior: nothing is must.
 - nit: nobody is hurt if it stays. Names, duplicated or misplaced tests, a missing link or reference.
 
 ## Each finding

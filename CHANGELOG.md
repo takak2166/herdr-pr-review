@@ -3,6 +3,15 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## v0.10.1 — 2026-12-10
+
+- Research keeps `must` for what goes wrong in ordinary use once merged. What goes wrong only under
+  rare conditions (simultaneous actions, a screen left open across a day or month, more items than
+  an API returns) is `should`, and nothing is `must` when the diff changes only documents. Problems
+  already in code the pull request doesn't change are left out, unless its change makes them happen
+  or reach further. Codex marked such findings `must`, so the ones that needed a look first were
+  hard to find.
+
 ## v0.10.0 — 2026-12-08
 
 - A line comment you wrote can be edited and deleted: `Edit` and `Delete` chips on its card in the

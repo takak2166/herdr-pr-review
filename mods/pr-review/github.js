@@ -21,6 +21,7 @@ const PR_FIELDS = `
   assignees(first: 3) { nodes { login } }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
   viewerLatestReview { state submittedAt }
+  latestReviews(first: 10) { nodes { author { login __typename } } }
   viewerDidAuthor`;
 
 // A page of this size: GitHub answers 502 when one query asks for too much at once.
@@ -58,6 +59,8 @@ const slim = (n) => ({
   pushedAt: n.commits?.nodes?.[0]?.commit?.committedDate ?? n.updatedAt,
   myReview: n.viewerLatestReview ? { state: n.viewerLatestReview.state, at: n.viewerLatestReview.submittedAt } : null,
   mine: n.viewerDidAuthor,
+  // The people (not bots) who have reviewed it, each once.
+  reviewers: (n.latestReviews?.nodes ?? []).filter((r) => r.author && r.author.__typename !== "Bot").map((r) => r.author.login),
 });
 
 const ONE = `query($url: URI!) { resource(url: $url) { ... on PullRequest { ${PR_FIELDS} } } }`;

@@ -493,7 +493,7 @@ export default class PrReview extends View {
 
   // Every tab: the two that are always there, then yours from config.json.
   tabs() {
-    return [...TABS, ...this.config.tabs.map((x, i) => ({ id: `my-${i}`, label: () => x.name, query: x.query }))];
+    return [...TABS, ...this.config.tabs.map((x, i) => ({ id: `my-${i}`, label: () => x.name, query: x.query, alert: x.alert === true }))];
   }
   setTab(id) { if (this.tabs().some((t) => t.id === id)) { this.tab = id; save("tab", id); } }
   setSort(id) { this.sort = id; save("sort", id); }
@@ -543,7 +543,8 @@ export default class PrReview extends View {
   }
 
   // Your own tabs and questions: data/pr-review/config.json, read at start and on `config`.
-  //   { "tabs": [{ "name": "Team", "query": "repo:owner/name" }],
+  //   { "tabs": [{ "name": "Team", "query": "repo:owner/name", "alert": true }],
+  //     (`alert`: someone else's pull request there that nobody has reviewed yet turns the map's tab red)
   //     "prompts": [{ "label": "Security", "ask": "Look for ..." }],
   //     "research": { "claude": { "model": "opus", "effort": "high" }, "codex": { "effort": "high" },
   //                   "cursor": { "models": [{ "label": "Grok", "model": "grok-4.7[reasoning_effort=xhigh]" }, "gemini-4-carbon-high"] } } }
@@ -577,6 +578,10 @@ export default class PrReview extends View {
   // The bar shows how many wait for you: people's pull requests asking for your review.
   count() {
     setShared("pr-review.count", this.lists.requested.filter((pr) => !pr.bot && !pr.draft).length);
+    // The `alert` tabs' pull requests by other people, ready for review, that no person has reviewed yet.
+    const alert = new Set(this.tabs().filter((t) => t.alert).flatMap((t) => this.lists[t.id] ?? [])
+      .filter((pr) => !pr.mine && !pr.bot && !pr.draft && !pr.reviewers.length).map((pr) => pr.url));
+    setShared("pr-review.alert", alert.size);
   }
 
   // Which pull request another one is stacked on, and how deep, among everything loaded.

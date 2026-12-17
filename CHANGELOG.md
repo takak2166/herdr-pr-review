@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
-## Unreleased
+## v0.11.0 — 2026-12-17
 
 - Resting the pointer on a name in the diff or the code view shows its definition in a card over the
   code, as an editor's hover does. For Go on a line of the head, gopls says what it is by type: the

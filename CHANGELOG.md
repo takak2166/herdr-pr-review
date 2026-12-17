@@ -3,6 +3,25 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## Unreleased
+
+- Resting the pointer on a name in the diff or the code view shows its definition in a card over the
+  code, as an editor's hover does. For Go on a line of the head, gopls says what it is by type: the
+  declaration (a struct with its fields), its doc comment and its page on pkg.go.dev, for the
+  standard library and modules too. Elsewhere (other languages, deleted lines, gopls missing) the
+  definition the search by name finds first is shown as code, with its place: a press opens it there
+  and Ctrl+- comes back.
+- A Go pull request is read by gopls as soon as it opens, in the background, so the first hover, F12
+  or Shift+F12 answers at once instead of after the seconds a large module takes to load.
+- `Details` shows the description's uploaded pictures where they are written, in a Before / After
+  table too. GitHub serves them only to those signed in, so they were missing; they are read once
+  with `gh api` into `data/pr-review/images/`.
+- Your own pull requests can be merged from the review screen: `Merge` says how it would merge and
+  what GitHub thinks of it, and merges on a second press (squash where the repository allows it; a
+  GitHub stack with `gh stack merge`). `Run CI again` reruns the failed jobs of failed GitHub Actions runs.
+- A tab in `config.json` with `"alert": true` counts its pull requests by other people that nobody has
+  reviewed yet, shared as `pr-review.alert` for another mod to show.
+
 ## v0.10.1 — 2026-12-10
 
 - Research keeps `must` for what goes wrong in ordinary use once merged. What goes wrong only under

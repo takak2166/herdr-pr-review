@@ -1,6 +1,6 @@
 {
   "tabs": [
-    { "name": "Team", "query": "repo:owner/name" },
+    { "name": "Team", "query": "repo:owner/name", "alert": true },
     { "name": "Needs my eyes", "query": "review-requested:@me draft:false" }
   ],
   "prompts": [

@@ -28,7 +28,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 2. **The pull request's bar**: title, `owner/repo #n`, author, `head → base`, `+add −del`, file
    count, status tags (dot or icon + word: Draft, Approved / Changes requested / Review required,
    checks). Buttons `Code`, `Details`, `Ask <agent>` (`Ask Claude Code`), `Submit review` (with the draft count),
-   `Open on GitHub` (solid). `Ask <agent>` opens a row of question chips and an input.
+   on your own pull request `Run CI again` (when its checks failed) and `Merge`, then `Open on GitHub` (solid). `Ask <agent>` opens a row of question chips and an input.
 3. **The files** (250px; 160–560): `Viewed N / M` over a tree. Folders (chevron, `name/`, folded by
    a click; a folder holding one folder is joined with it), then files: a Viewed checkbox, the name,
    `Added` / `Deleted` / `Renamed`, the count of comments on it, a research badge (findings not
@@ -44,7 +44,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    lines `ansi2` at 9% behind, removed `ansi1`. Comments as cards under their line (author, age,
    limited Markdown: quotes, code, bold, headings, lists, shields badges); drafts in the accent color.
    The composer opens at the foot.
-5. **The side pane** (400px; 280–800) for `Details` or `Submit review`.
+5. **The side pane** (400px; 280–800) for `Details`, `Submit review` or `Merge`.
 6. **The agent pane** on the right (560px; 360–1100, hidden until asked): a bar of the pull
    requests' agent tabs and the tab's terminal.
 
@@ -93,6 +93,28 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   card and in the comment box (what is written now), an icon per draft and `Copy all` in the
   `Submit review` pane (every draft under `<repo>#<number> <title>` and the URL, in file and line
   order). Commands `pr-review.copy-drafts` and `pr-review.copy-draft-<n>`.
+- **Hover**: the pointer resting 450 ms on a name in the diff or the code view shows a card under it
+  (over it in the pane's lower part), at most 640px wide, scrolling inside. For Go on a line of the head,
+  gopls' `textDocument/hover` (Markdown, through gopls-lsp's `hover`): the declaration's code block in
+  the code's colors, the doc comment, and a footer with the pkg.go.dev page (the methods' block left
+  out). Elsewhere (another language, a deleted line, gopls failing) the definition the word search finds
+  first, from the comment above it to where its brackets close (a function's or class's signature up to
+  `{`, then ` … }`), at most 40 lines, with `path:line` in the footer (a press opens it; Ctrl+- comes back).
+  Moving off the name, a press, the wheel or leaving the pane hides it; over the card nothing changes.
+  Answers are kept per name and place. Opening a pull request with Go files asks gopls about one file's
+  package clause in the background (once per head commit), so the commit is loaded before the first hover.
+- **Details**: the description's pictures uploaded to GitHub (`github.com/user-attachments/assets/…`,
+  readable only signed in) are fetched once with `gh api` into `data/pr-review/images/` and drawn where
+  they are: a Markdown table holding one is drawn natively with each picture in its cell (picture columns
+  twice as wide), a line of pictures as those pictures, the rest as Markdown. At most 640px tall; a press
+  opens one with `open`.
+- **Merge** (your own pull request): the pane says the method (squash, else merge, else rebase, as the
+  repository allows), GitHub's merge state and why it can't merge; the button merges on a second press,
+  after reading the state again. A pull request in a GitHub stack merges with `gh stack merge <n>` (it and
+  every unmerged one below it). `Run CI again` reruns the failed jobs of the head commit's failed GitHub
+  Actions runs.
+- **Alert tabs**: a `config.json` tab with `"alert": true` counts its pull requests by someone else, not
+  draft, not by a bot, with no review by a person (`latestReviews`), shared as `pr-review.alert`.
 - **Code view** (`Code`, Cmd+Shift+C at the same line): F12 goes to the marked name's definition
   (several candidates listed above); for Go, gopls answers by type first and the word search of `git grep -p` (a function's own variables left out) is the fallback. A definition in a service's generated gRPC code
   (`proto/gen/go/<svc>/…_grpc.pb.go`) of a name that is an RPC there (`rpc Name(` in `proto/src/<svc>/`)
@@ -223,7 +245,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   request, the schema, the agent run headless in the head commit's files), `gopls-refs.sh` (gopls on that copy of the
   commit: definitions and uses, plus the gRPC bridge), `lsp/main.go` (gopls-lsp: a small server, standard
   library only, that keeps up to three LSP sessions open through the shared gopls daemon (definitions, uses and implementations) and exits
-  after 30 idle minutes), `preview.js` (the Markdown preview: blocks with their lines, the
+  after 30 idle minutes; also asked `hover`), `merge.js` (the merge pane and rerunning CI), `preview.js` (the Markdown preview: blocks with their lines, the
   comment column, Mermaid and the enlarged view), `tests.js` (the tests as cases), `testcases.sh` and
   `testcases/main.go` (the cases of Go test files as JSON, standard library only), `render-mermaid.mjs` (Node: starts Chrome headless
   with a throwaway profile, drives it over the DevTools protocol, writes `<key>.svg` and `<key>.json`).
@@ -233,7 +255,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   `knownAgents`, `spaces`, `panes`, `theme`, `settings` (font and zoom), `notify`, `nextCommand`, `appHome`,
   `readTextFile`, `home`.
 - `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys.
-- `data/pr-review/config.json` (optional): `tabs`, `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`, `models`).
+- `data/pr-review/images/`: the description's uploaded pictures, fetched once.
+- `data/pr-review/config.json` (optional): `tabs` (with `alert`), `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`, `models`).
 - `data/pr-review/research/`: the research kept per pull request and head commit.
 - Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go` (`go` also for Tests), `claude`, `codex` or Cursor's `agent`, and for
   Mermaid `node` (22+, for its WebSocket) and Google Chrome.
@@ -300,6 +323,11 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - A draft sent with `Submit review` appears on GitHub as one review.
 - `返信だけ送る` pressed twice in a reply box posts the reply in its thread, with no review.
 - F12 on a marked name opens its definition; Ctrl+- comes back to the diff.
+- Resting the pointer on a Go type in the diff shows its declaration (a struct with its fields) and a
+  pkg.go.dev footer within a second of a pull request being open for a few seconds; on a JS name, its
+  definition with `path:line`, and a press on that opens it.
+- A description with a Before / After table of uploaded screenshots shows them in the table's cells under `Details`.
+- On your own pull request, `Merge` shows the method and GitHub's state; merging takes a second press.
 - F12 on a Go name tints the bar and shows `「name」の定義を gopls で探しています…` until the definition
   opens, then the bar is plain again.
 - F12 on a call through a Go gRPC client opens the service's adapter method, with `生成コード` among the

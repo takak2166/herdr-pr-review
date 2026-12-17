@@ -7,8 +7,11 @@
 - 行・複数行へのコメントと返信を手元で下書きして（書きかけのまま他の行へ移っても残る）、まとめて 1 つのレビューとして送る。返信は、レビューとは別に単体ですぐ送ることもできる。解決済み（Resolved）のスレッドは畳んでおき、クリックで開く。古い行（Outdated）のコメントは、ファイルの最後に出す。下書きは 1 件ずつ・全部を、ファイルと行つきでコピーできる
 - Go のテストを、行ではなくケースの一覧で読む。PR で追加・変更（変わったフィールドも）・削除されたケース、中身が変わったのにテストが変わっていない関数、リポジトリの全テスト（絞り込みつき）。ケースを押すと、その行へ飛ぶ
 - Markdown のファイルをプレビューで読み、ブロック（見出し・段落・リストの項目・表・引用・コード）を押してその行にコメントする。コメントを押すと、その行へ飛ぶ。変わった行は左の縦線で分かる（追加・書き換え・削除）。縦線にマウスを載せると、変更前と変更後の行が出て、変わった単語が強調される。コードブロックは言語ごとに色を付ける。Mermaid の図は SVG で描き、クリックで拡大・ドラッグで移動できる
+- 差分とコードで名前にマウスを載せると、その定義をカードで出す。Go は gopls の答え（型で見た宣言、ドキュメントコメント、pkg.go.dev のページ。Go の PR は開いた時点で gopls に読ませておくので、最初の 1 回からすぐ出る）、それ以外は名前で探した定義。押すとその場所を開く
 - PR の head のコードを開き、F12 で定義（gRPC の呼び出しでは、それに答えるサービスのメソッド。インターフェースのメソッドでは、その実装）、Shift+F12 で参照（Go は gopls で型を見て調べ、gRPC のサービスをまたいだ呼び出しも出す）、行の blame、Cmd+F（Ctrl+F）で検索、文字の選択、Cmd+クリックでファイルを右の列に並べて開く
 - 下調べ: コーディングエージェント（Claude Code・Codex・Cursor）に先に PR を読ませ、PR の本文・設計書・ADR（本文からリンクされた、別のリポジトリのものも）と食い違うコードや、理由がどこにも書かれていない選択を、must・should・nits の重さつきで差分に挙げる。クリックで行コメントの下書きにできる（自分の PR では、何を説明すべきかのメモか、設計書・ADR に書いてあることを補足するセルフコメントの文面になる）。1 件ずつ・全部を、ファイルと行つきでコピーできる
+- `情報` では、本文に貼られた画像（Before / After の表の中のスクリーンショットも）を、書かれた位置に出す。押すと Mac のビューアで開く
+- 自分の PR は、レビュー画面から `マージ`（リポジトリが許せば squash。GitHub のスタックは `gh stack merge` で下からまとめて）でき、失敗した GitHub Actions のジョブを `CI を再実行` で再実行できる
 - 右のペインで、その PR についてコーディングエージェント（Claude Code・Codex・Cursor、ほか Herdr が知っているもの）に聞く。エージェントは PR 一覧の下で選ぶ
 - 日本語と英語（Mac の言語に合わせる。切り替えも可）
 
@@ -43,7 +46,8 @@ keys.json に新しいキーがあればマージして。
 - macOS
 - `gh` にログイン済み（一覧・差分・Viewed の印・レビューの送信に使います）
 - レビューするリポジトリのクローンが `~/ghq/github.com/<owner>/<repo>` にあること（コード表示・定義・参照・blame に使います。差分だけならなくても動きます）
-- 任意: `gopls` と `go`（Go の定義と参照を型で調べます。なければ単語の検索になります）。`go` は、gopls のセッションを開いたままにする小さな補助プログラム（`mods/pr-review/lsp/main.go`、標準ライブラリのみ）を初回にビルドするのにも使います。2 回目以降の問い合わせは 1 秒かかりません。`テスト` の画面にも `go` が要ります。ケースを読む小さなプログラム（`mods/pr-review/testcases/main.go`、標準ライブラリのみ）を初回にビルドします
+- 任意: `gopls` と `go`（Go の定義と参照を型で調べ、マウスを載せた名前の定義を出します。なければ単語の検索になります）。`go` は、gopls のセッションを開いたままにする小さな補助プログラム（`mods/pr-review/lsp/main.go`、標準ライブラリのみ）を初回にビルドするのにも使います。2 回目以降の問い合わせは 1 秒かかりません。`テスト` の画面にも `go` が要ります。ケースを読む小さなプログラム（`mods/pr-review/testcases/main.go`、標準ライブラリのみ）を初回にビルドします
+- 任意: `gh stack` 拡張（GitHub のスタックの PR を、その下のまだマージされていない PR とまとめてマージするのに使います）
 - 右のペインと下調べにはコーディングエージェント。`claude`（Claude Code）・`codex`（Codex）・`agent`（Cursor）はどちらにも、ほかの Herdr が知っているエージェントは右のペインに使えます。下調べは、Claude Code では既定で Opus を effort high で、Codex と Cursor ではそれぞれの設定のモデルで動きます。リポジトリを広く読むので、1 回で利用枠をかなり使うことがあります（モデルは下で変えられます）
 - 任意: Google Chrome、Node.js 22 以上、Mermaid 本体（Markdown のプレビューで Mermaid の図を描くのに使います。なければ図のコードをそのまま出します）。Mermaid は npm から一度だけ取ってきます。図は手元で描き、どこにも送りません:
 
@@ -71,14 +75,14 @@ keys.json に新しいキーがあればマージして。
 
 ```json
 {
-  "tabs": [{ "name": "チーム", "query": "repo:owner/name" }],
+  "tabs": [{ "name": "チーム", "query": "repo:owner/name", "alert": true }],
   "prompts": [{ "label": "セキュリティ", "ask": "この PR のセキュリティ上の問題を探してください。" }],
   "research": { "claude": { "model": "sonnet", "effort": "medium" }, "codex": { "effort": "high" },
     "cursor": { "models": [{ "label": "Grok", "model": "grok-4.7[reasoning_effort=xhigh]" }, { "label": "Gemini", "model": "gemini-4-carbon-high" }] } }
 }
 ```
 
-タブの query は GitHub の検索条件です（`is:pr is:open` が付きます）。prompts を書くと、最初から入っている 2 つの質問（レビューして・図解して）の代わりになります。`research.<エージェント>` は、そのエージェントが下調べに使うモデルと effort です。`claude`（既定は `opus` と `high`。effort は `low`・`medium`・`high`・`xhigh`・`max` のどれか。`research.model` と `research.effort` もこれまでどおり Claude Code のものとして読みます）、`codex`（既定は `~/.codex/config.toml` のもの。effort は `minimal`〜`xhigh`）、`cursor`（既定は Cursor の CLI で最後に選んだモデル。effort はなく、`grok-4.7[reasoning_effort=xhigh]` のようにモデルに含めます）。`models` に 2 つ以上並べると（モデル名か、短い名前を付けるなら `{ "label", "model" }`）、PR 一覧の下のエージェント名の横に選んでいるモデルが出て、クリックで切り替えられます。下調べと右のペインの両方で使います。書き換えたら `pr-review.config` を実行するか、Herdr を起動し直してください。
+タブの query は GitHub の検索条件です（`is:pr is:open` が付きます）。`alert` を付けると、そのタブの PR のうち、他人が作った・レビュー待ちで・まだ誰もレビューしていないものを数えて `pr-review.alert` で共有します（ほかの mod のタブバーなどで出すためのものです）。prompts を書くと、最初から入っている 2 つの質問（レビューして・図解して）の代わりになります。`research.<エージェント>` は、そのエージェントが下調べに使うモデルと effort です。`claude`（既定は `opus` と `high`。effort は `low`・`medium`・`high`・`xhigh`・`max` のどれか。`research.model` と `research.effort` もこれまでどおり Claude Code のものとして読みます）、`codex`（既定は `~/.codex/config.toml` のもの。effort は `minimal`〜`xhigh`）、`cursor`（既定は Cursor の CLI で最後に選んだモデル。effort はなく、`grok-4.7[reasoning_effort=xhigh]` のようにモデルに含めます）。`models` に 2 つ以上並べると（モデル名か、短い名前を付けるなら `{ "label", "model" }`）、PR 一覧の下のエージェント名の横に選んでいるモデルが出て、クリックで切り替えられます。下調べと右のペインの両方で使います。書き換えたら `pr-review.config` を実行するか、Herdr を起動し直してください。
 
 ## 一覧の絞り込み
 

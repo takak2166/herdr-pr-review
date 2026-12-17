@@ -2,10 +2,12 @@
 // fraction of a second instead of the seconds a fresh `gopls definition` / `gopls references` takes:
 // each of those starts a new session, which loads and type-checks the whole module again.
 //
-//	gopls-lsp ask <sock> <gopls-sock> <root> <def|refs|impl> <file:line:col>
+//	gopls-lsp ask <sock> <gopls-sock> <root> <def|refs|impl|hover> <file:line:col>
 //	gopls-lsp serve <sock> <gopls-sock>
 //
 // `impl` asks for the implementations of an interface method (or the interfaces a method implements).
+// `hover` asks what gopls says of the name there (its declaration and doc comment, as Markdown), and
+// prints that text as it is.
 // `ask` prints the answer as gopls' own commands do, one "<file>:<line>:<col>" per place (paths
 // absolute; line and column from 1, the column in bytes). It starts the server (`serve`, on the unix
 // socket <sock>, detached) when none answers. The server keeps one LSP session per <root> -- a
@@ -47,7 +49,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 7 || os.Args[1] != "ask" {
-		fmt.Fprintln(os.Stderr, "usage: gopls-lsp ask <sock> <gopls-sock> <root> <def|refs|impl> <file:line:col> | serve <sock> <gopls-sock>")
+		fmt.Fprintln(os.Stderr, "usage: gopls-lsp ask <sock> <gopls-sock> <root> <def|refs|impl|hover> <file:line:col> | serve <sock> <gopls-sock>")
 		os.Exit(2)
 	}
 	lines, err := ask(os.Args[2], os.Args[3], request{Root: os.Args[4], Mode: os.Args[5], At: os.Args[6]})
@@ -189,7 +191,7 @@ func (s *server) handle(conn net.Conn) {
 // answer asks the root's session; a session whose gopls has gone (the daemon restarted) is
 // replaced and asked once more.
 func (s *server) answer(req request) ([]string, error) {
-	if req.Mode != "def" && req.Mode != "refs" && req.Mode != "impl" {
+	if req.Mode != "def" && req.Mode != "refs" && req.Mode != "impl" && req.Mode != "hover" {
 		return nil, fmt.Errorf("gopls-lsp: unknown mode %q", req.Mode)
 	}
 	for try := 0; ; try++ {
@@ -293,7 +295,8 @@ func open(root, goplsSock string) (*session, error) {
 		"processId":        os.Getpid(),
 		"rootUri":          uri,
 		"workspaceFolders": []any{map[string]string{"uri": uri, "name": filepath.Base(root)}},
-		"capabilities":     map[string]any{},
+		// Hover's text as Markdown: the declaration in a code block, the doc comment, a link to pkg.go.dev.
+		"capabilities": map[string]any{"textDocument": map[string]any{"hover": map[string]any{"contentFormat": []string{"markdown"}}}},
 	}); err != nil {
 		ss.close()
 		return nil, err
@@ -444,10 +447,27 @@ func (ss *session) ask(req request) ([]string, error) {
 		params["context"] = map[string]bool{"includeDeclaration": false}
 	case "impl":
 		method = "textDocument/implementation"
+	case "hover":
+		method = "textDocument/hover"
 	}
 	raw, err := ss.call(method, params)
 	if err != nil {
 		return nil, err
+	}
+	if req.Mode == "hover" {
+		// null when there is nothing to say (a keyword, a space).
+		var h struct {
+			Contents struct {
+				Value string `json:"value"`
+			} `json:"contents"`
+		}
+		if string(raw) == "null" || len(raw) == 0 {
+			return nil, nil
+		}
+		if err := json.Unmarshal(raw, &h); err != nil {
+			return nil, err
+		}
+		return strings.Split(h.Contents.Value, "\n"), nil
 	}
 	var locs []location
 	if len(raw) > 0 && raw[0] == '{' {

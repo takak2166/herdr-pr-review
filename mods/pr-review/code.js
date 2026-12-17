@@ -192,6 +192,52 @@ export async function goplsDefinition(pr, name, path, line, nth = 1) {
   return impls.length ? [...impls, ...places.filter((d) => d.via?.kind === "iface")] : places;
 }
 
+/** What gopls says of a Go name, as a hover does: `{ code, doc, link }` -- its declaration (Go), its doc
+ *  comment (Markdown) and its page on pkg.go.dev (null for code of this repository) -- or null when
+ *  it says nothing. The list of a type's methods gopls adds is left out. Throws as goplsDefinition does. */
+export async function goplsHover(pr, name, path, line, nth = 1) {
+  const text = (await gopls(pr, name, path, line, "hover", nth)).stdout.trim();
+  if (!text) return null;
+  // gopls' sections, between lines of "---": the declaration first, then the doc comment, the methods
+  // (another code block) and the link.
+  const parts = text.split(/\n-{3,}\n/).map((s) => s.trim()).filter(Boolean);
+  const fence = /^```\w*\n([\s\S]*?)\n```$/;
+  const code = fence.exec(parts[0] ?? "")?.[1] ?? null;
+  const link = /^\[[^\]]*\]\((https:[^)]+)\)$/.exec(parts.at(-1) ?? "")?.[1] ?? null;
+  const doc = parts.slice(code == null ? 0 : 1).filter((p) => !fence.test(p) && !/^\[[^\]]*\]\(https:[^)]+\)$/.test(p)).join("\n\n");
+  return code == null && !doc ? null : { code, doc, link };
+}
+
+// At most this many lines of a definition are shown in a hover.
+const BLOCK_MAX = 40;
+
+/** A name's definition as code, for a hover where gopls can't say (another language, gopls missing):
+ *  where definitions() finds it first, from the comment just above it to where it ends -- a type's or
+ *  a constant's braces closed, a function's signature (up to its `{`) -- at most BLOCK_MAX lines.
+ *  `{ code, path, line }`, or null when it is nowhere in the repository. */
+export async function definitionBlock(pr, name, fromPath, { member = false } = {}) {
+  const [d] = await definitions(pr, name, fromPath, { member });
+  if (!d) return null;
+  const lines = (await fileAt(pr, d.path)).split("\n");
+  let from = d.line - 1;
+  while (from > 0 && d.line - from < 8 && /^\s*(\/\/|#|\*|\/\*)/.test(lines[from - 1])) from--;
+  const head = lines[d.line - 1] ?? "";
+  // A function's body is not what a hover is for: its signature, up to the line its `{` opens on.
+  const fn = new RegExp(`\\b(func|function|def|fn)\\b|^\\s*(public |private |protected |static |async )*${name.replace(/\$/g, "\\$")}\\s*[(<]`).test(head);
+  const out = lines.slice(from, d.line - 1);
+  let depth = 0;
+  for (let i = d.line - 1; i < lines.length && out.length < BLOCK_MAX; i++) {
+    const l = lines[i];
+    if (fn && l.includes("{")) { out.push(l.slice(0, l.indexOf("{") + 1) + " … }"); break; }
+    out.push(l);
+    depth += (l.match(/[{([]/g) ?? []).length - (l.match(/[})\]]/g) ?? []).length;
+    if (depth <= 0 && !/[,=(]\s*$/.test(l)) break;
+  }
+  // Indented as the file is, less what every line shares.
+  const indent = Math.min(...out.filter((l) => l.trim()).map((l) => /^\s*/.exec(l)[0].length));
+  return { code: out.map((l) => l.slice(indent)).join("\n").replace(/\t/g, "    "), path: d.path, line: d.line };
+}
+
 /** Where a Go name is used, by type, as gopls finds it (see gopls-refs.sh): `[{ path, line, text }]`
  *  the nearest first. Throws, saying why, when gopls can't say (not installed, the code doesn't
  *  load). `line` (from 1) is where the name is in `path`; its first line there when it isn't.

@@ -1,14 +1,15 @@
 #!/bin/sh
 # Where a Go name is used, as gopls (the Go language server) finds it: by type, not by spelling.
-#   gopls-refs.sh <clone> <sha> <path> <line> <name> [refs|def] [nth]
+#   gopls-refs.sh <clone> <sha> <path> <line> <name> [refs|def|hover] [nth]
 # Prints one "<path>\t<line>\t<text>\t<how>" per use (the declaration itself left out), paths relative to
 # the repository. With `def`, prints instead where the name is defined, as one such line (nothing
 # when that is outside the repository: the standard library, a module); for an RPC's generated gRPC
 # code, the service's method that answers it comes first ("impl <service>"), then the generated
 # definition ("gen <service>"); for a method of an interface, its implementations ("impl"; no mocks,
 # tests or generated code), then the interface's method ("iface"). `nth` says which of the
-# name's places on the line was meant (from 1; `x := u.x()` has two). Exits 2 when gopls isn't
-# installed, 1 when it fails.
+# name's places on the line was meant (from 1; `x := u.x()` has two). With `hover`, prints what
+# gopls says of the name when the pointer rests on it (its declaration and doc comment, as
+# Markdown). Exits 2 when gopls isn't installed, 1 when it fails.
 #
 # The files are the pull request's head commit, taken out of the clone's git objects into a cache
 # folder by tree.sh (~/Library/Caches/herdr-pr-review/trees/<sha>); the clone itself is only read.
@@ -77,6 +78,8 @@ out=$(lsp "$mode" "$path:$at" 2>&1) || {
   serve
   out=$(lsp "$mode" "$path:$at" 2>&1) || { printf '%s\n' "$out" | head -n 3 >&2; exit 1; }
 }
+# hover: what gopls says of the name (its declaration and doc comment, Markdown), as it is.
+if [ "$mode" = hover ]; then printf '%s\n' "$out"; exit 0; fi
 # Prints gopls' answer as "<path>\t<line>\t<text>\t<how>" lines.
 emit() {
   printf '%s\n' "$1" | sed -n "s|^$tree/||p" | while IFS=: read -r p l _; do

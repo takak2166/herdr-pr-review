@@ -15,7 +15,7 @@ import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComm
 import { parseDiff, treeOrder } from "./diff.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
-import { fileAt, definitions, references, goplsReferences, goplsDefinition, blameLine, wordAt } from "./code.js";
+import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, definitionBlock, blameLine, wordAt } from "./code.js";
 import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
 import { ensureTests, showTests, testsPane, isGoTest, pressTestRow } from "./tests.js";
@@ -95,6 +95,8 @@ const ONE_X0 = 104, HALF_X0 = 92, PLUS_W = 24, CODE_X0 = 60;
 // an element's width, back into the layout's own pixels before it is compared with them.
 const unzoom = (v) => (v == null ? v : v / (Number(settings().zoom) || 1));
 const localOf = (e) => (e.local_position ? { x: unzoom(e.local_position.x), y: unzoom(e.local_position.y) } : null);
+// How long the pointer rests on a name before its definition shows (hoverPop), ms; and the card's widest.
+const HOVER_MS = 450, HOVER_W = 640;
 // A file of up to this many lines is drawn whole in the code view, so a drag over its text selects it;
 // a longer file is drawn as a list of what is on screen. (The diff is always such a list.)
 const PLAIN_MAX = 1500;
@@ -117,7 +119,12 @@ function wordAtX(text, x) {
   const w = (ch) => (ch.charCodeAt(0) < 0x2e80 ? HIT_W : HIT_WIDE);
   let at = 0, used = 0;
   while (at < chars.length && used + w(chars[at]) <= x) { used += w(chars[at]); at++; }
-  if (at >= chars.length || !IDENT.test(chars[at])) return null;
+  return wordAtChar(chars, at);
+}
+
+/** As wordAtX, for the name that character `at` of `chars` (a line's characters) is in. */
+function wordAtChar(chars, at) {
+  if (at < 0 || at >= chars.length || !IDENT.test(chars[at])) return null;
   let a = at, b = at;
   while (a > 0 && IDENT.test(chars[a - 1])) a--;
   while (b < chars.length && IDENT.test(chars[b])) b++;
@@ -352,6 +359,12 @@ export default class PrReview extends View {
     // The keyboard for Cmd+C: the screen takes it when text is selected (an input keeps its own).
     this.selFocus = cx.focus_handle();
     this.hoverRow = null;
+    // The name the pointer rests on in the diff or the code, and its definition once read (hoverMove):
+    // `{ key, name, area, col, x, y, state: "wait" | "loading" | "done" | "none", data }`. What was read,
+    // by name and place (`key`), null when there is nothing to show.
+    this.hover = null;
+    this.hoverCache = new Map();
+    this.hoverToken = 0;
     // The row of the diff last clicked: where the code opens, and where Ctrl+- comes back to.
     this.diffAt = null;
     this.drag = null;
@@ -1230,11 +1243,14 @@ export default class PrReview extends View {
           .when(Boolean(d.via), (el) => el.child(div().px(4).rounded(3).bg((d.via.kind === "rpc" ? t.ansi4 : d.via.kind === "gen" || d.via.kind === "iface" ? t.muted : t.ansi5) + "33").text_color(t.foreground).child(d.via.kind === "rpc" ? `gRPC ← ${/^pkg\/([^/]+)/.exec(d.path)?.[1] ?? L("別のサービス", "another service")}` : d.via.kind === "gen" ? L("生成コード", "generated") : d.via.kind === "iface" ? L("インターフェース", "interface") : L("実装", "impl"))))
           .child(`${d.path.split("/").slice(-3).join("/")}:${d.line}`)))))
       .when(Boolean(this.codeNote), (el) => el.child(div().px(12).py(6).flex_none().text_size(12).text_color(t.blocked).child(this.codeNote)))
-      .child(div().id("code-area").flex_1().min_h(0).relative().on_size_change((size) => { col.codeH = unzoom(size.height); })
+      .child(div().id("code-area").flex_1().min_h(0).relative().on_size_change((size) => { col.codeH = unzoom(size.height); col.codeW = unzoom(size.width); })
         .when(Boolean(c), (el) => el
           .child(div().id("code-x").absolute().inset_0().overflow_x_scrollbar().font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
             // Where the press lands across the lines (the list reports only which line).
-            .child(div().id("code-content").w_full().min_w(c.width).h_full().on_mouse_down("left", (e) => { this.pressX = unzoom(e.local_position?.x) ?? null; })
+            .child(div().id("code-content").w_full().min_w(c.width).h_full().on_mouse_down("left", (e, cx) => { this.pressX = unzoom(e.local_position?.x) ?? null; this.hideHover(cx); })
+              .on_mouse_move((e, cx) => { const p = localOf(e); if (p) this.hoverMove("code", p, 0, col, cx); })
+              .on_hover((on, cx) => { if (!on) this.hideHover(cx); })
+              .on_scroll_wheel((_e, cx) => this.hideHover(cx))
               .on_mouse_up("left", (_e, cx) => { if (this.sel?.active) { this.endSel(); cx.notify(); } })
               // A file of up to PLAIN_MAX lines is drawn whole, so a drag over its text selects it;
               // a longer one is drawn as a list of what is on screen, where text can't be selected.
@@ -1248,7 +1264,8 @@ export default class PrReview extends View {
                 (range) => this.inCol(col, () => c.rows.slice(range.start, range.end).map((row, j) => this.codeRow(row, range.start + j, t))) ?? [])
                 .on_item_click((key, cx) => { this.pressCode(Number(key.slice(key.lastIndexOf("-") + 1))); this.ensureBlame(cx); cx.notify(); })
                 .track_scroll(this.codeScroll).size_full()))))
-          .child(Scrollbar.vertical(lines).viewport_from_layout().absolute().inset_0()))
+          .child(Scrollbar.vertical(lines).viewport_from_layout().absolute().inset_0())
+          .children([this.hoverPop(t, "code", col, col.codeW ?? 0, col.codeH ?? 0)].filter(Boolean)))
         .when(!c && !this.codeBusy && !this.codeNote, (el) => el.child(div().absolute().top(10).left(14).text_size(12).text_color(t.dim).child(L("左のファイル一覧から、開くファイルを選んでください。", "Pick a file to open in the list on the left.")))));
   }
 
@@ -2721,6 +2738,136 @@ export default class PrReview extends View {
     this.markAt = name ? i : -1;
   }
 
+  // The name under the pointer at `p` (the area's own px) in the diff (`area` "diff", `w` its width) or
+  // in code column `col` ("code"), and where it is: `{ key, name, member, nth, path, line, head }`
+  // (`head`: the line is as the pull request's head has it, so gopls can be asked about it), or null.
+  hoverTarget(area, p, w, col) {
+    const pr = this.picked;
+    if (!pr) return null;
+    // The character under the pointer, not the gap nearest to it (selColAt's).
+    let side, i, x = p.x - HIT_W / 2, y = 0, line, head, path, text;
+    if (area === "code") {
+      const c = col.code;
+      if (!c) return null;
+      i = Math.floor(((c.rows.length <= PLAIN_MAX ? col.codePlain : col.codeScroll).offset().y + p.y) / ROW_H);
+      if (!c.rows[i]) return null;
+      side = "code"; path = c.path; line = i + 1; head = true; text = c.rows[i].text;
+    } else {
+      const at = this.rowAt(p.y), row = at && this.rows[at.i];
+      if (!row) return null;
+      i = at.i; y = at.y; path = this.current()?.path;
+      if (row.kind === "pair") {
+        const half = (w - 1) / 2, left = p.x < half, s = left ? row.left : row.right;
+        if (!s) return null;
+        side = left ? "l" : "r";
+        if (!left) x -= half + 1;
+        line = s.line; head = s.side === "RIGHT"; text = s.text;
+      } else if (["+", "-", " "].includes(row.kind)) { side = "one"; line = row.line; head = row.side === "RIGHT"; text = row.text; }
+      else return null;
+    }
+    if (!path || line == null) return null;
+    const word = wordAtChar([...text], this.inCol(col ?? this.cols[this.colAt], () => this.selColAt(side, i, x, y)));
+    if (!word) return null;
+    const nth = placeOf(text, word.name, word.start);
+    return { key: `${pr.sha}|${path}|${head ? "h" : "b"}${line}|${word.name}|${nth}`, name: word.name, member: word.member, nth, path, line, head };
+  }
+
+  // The pointer moved over the diff or a code column. A name it rests on for HOVER_MS shows its
+  // definition over the code (hoverPop), as an editor's hover does; moving off the name hides it. Over
+  // the card itself nothing changes, so it can be scrolled and its link pressed.
+  hoverMove(area, p, w, col, cx) {
+    const h = this.hover, box = h?.box;
+    if (box && p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) return;
+    const at = this.drag || this.sel?.active ? null : this.hoverTarget(area, p, w, col);
+    if (at && h?.key === at.key && h.area === area && h.col === col) return;
+    const shown = h && h.state !== "wait";
+    this.hover = at && { ...at, area, col, x: p.x, y: p.y, file: area === "code" ? col.code?.path : this.current()?.path, state: "wait" };
+    const token = ++this.hoverToken;
+    if (shown) cx.notify();
+    if (at) cx.timer.after(HOVER_MS, (cx) => { if (this.hoverToken === token) this.loadHover(cx); });
+  }
+
+  hideHover(cx) {
+    if (!this.hover) return;
+    const shown = this.hover.state !== "wait";
+    this.hover = null;
+    this.hoverToken++;
+    if (shown) cx.notify();
+  }
+
+  // What the hover shows of its name: for Go on a line of the head, what gopls says (its declaration
+  // by type, doc comment and pkg.go.dev page); otherwise, or when gopls can't say, the definition the
+  // search by spelling finds first, as code. Read once per name and place.
+  loadHover(cx) {
+    const h = this.hover, pr = this.picked;
+    if (!h || !pr) return;
+    if (this.hoverCache.has(h.key)) { h.data = this.hoverCache.get(h.key); h.state = h.data ? "done" : "none"; cx.notify(); return; }
+    h.state = "loading";
+    cx.notify();
+    const block = async () => {
+      const b = await definitionBlock(pr, h.name, h.path, { member: h.member });
+      return b && { code: b.code, lang: languageOf(b.path), doc: "", link: null, path: b.path, line: b.line };
+    };
+    cx.spawn(async (cx) => {
+      let data;
+      try {
+        if (h.head && /\.go$/.test(h.path)) {
+          let g;
+          try { g = await goplsHover(pr, h.name, h.path, h.line, h.nth); } catch { g = undefined; }
+          data = g === undefined ? await block() : g && { ...g, lang: "go", path: null, line: null };
+        } else data = await block();
+        if (this.hoverCache.size > 300) this.hoverCache.delete(this.hoverCache.keys().next().value);
+        this.hoverCache.set(h.key, data);
+      } catch (err) {
+        data = { error: String(err?.message ?? err) };
+      }
+      if (this.hover !== h) return;
+      h.data = data;
+      h.state = data ? "done" : "none";
+      cx.notify();
+    });
+  }
+
+  // The hover's card in `area` (`col` for a code column), `W` × `H` px: under the name, or over it in the
+  // lower part. The declaration in the code's colors, then its doc comment and where it is (a press
+  // opens it), or its page on pkg.go.dev. Null when there is none to show here.
+  hoverPop(t, area, col, W, H) {
+    const h = this.hover;
+    if (!h || h.area !== area || h.col !== col || h.state === "wait" || h.state === "none" || !W || !H) return null;
+    if (h.file !== (area === "code" ? col.code?.path : this.current()?.path)) return null;
+    const d = h.data, w = Math.max(240, Math.min(HOVER_W, W - 16));
+    const below = h.y < H * 0.55;
+    const x = Math.max(8, Math.min(h.x - 24, W - w - 8));
+    const room = Math.max(80, below ? H - h.y - 28 : h.y - 14);
+    const color = segColors(t);
+    let state = null;
+    const code = (d?.code ?? "").split("\n").filter((_l, k, all) => d?.code && (k < all.length - 1 || all[k].trim())).map((l) => {
+      const r = highlightLine(l, d.lang, state);
+      state = r.state;
+      return h_flex().h(17).flex_none().whitespace_nowrap().children(r.segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).child(sg.text)));
+    });
+    const foot = d?.path ? [`${d.path}:${d.line}`, L("クリックでコードを開く（Ctrl+- で戻る）", "Click to open the code (Ctrl+- comes back)"), (cx) => this.inCol(col ?? this.cols[this.colAt], () => { this.back.push(this.place()); this.forward = []; this.openCode(d.path, cx, { line: d.line, name: h.name }); })]
+      : d?.link ? [d.link.replace(/^https:\/\//, "").replace(/@[^/#]+/, ""), L("pkg.go.dev で開く", "Open on pkg.go.dev"), () => exec("open", [d.link])] : null;
+    return v_flex().id(`hover-${area}`).absolute().left(x).when(below, (e) => e.top(h.y + 16)).when(!below, (e) => e.bottom(H - h.y + 6))
+      .max_w(w).max_h(room).bg(t.popover).border(1).border_color(t.border).rounded(R.md).shadow_md().overflow_hidden()
+      .on_size_change((size) => {
+        const sh = unzoom(size.height);
+        if (this.hover === h) h.box = { x, y: below ? h.y + 16 : h.y - 6 - sh, w: unzoom(size.width), h: sh };
+      })
+      // The card keeps the pointer's presses and wheel to itself: the code under it neither selects nor scrolls.
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_move((_e, cx) => cx.stop_propagation())
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(v_flex().id(`hover-${area}-body`).flex_1().min_h(0).overflow_y_scrollbar().px(10).py(8).gap(8)
+        .when(h.state === "loading", (e) => e.child(div().text_size(12).text_color(t.dim).child(L(`「${h.name}」の定義を読んでいます…`, `Reading where ${h.name} is defined…`))))
+        .when(Boolean(d?.error), (e) => e.child(div().text_size(12).text_color(t.dim).child(d.error)))
+        .when(code.length > 0, (e) => e.child(v_flex().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(12).text_color(t.foreground).children(code)))
+        .when(Boolean(d?.doc), (e) => e.child(div().flex_none().text_size(12).text_color(t.muted).child(TextView.markdown(`hover-doc-${area}`, d.doc).on_link_click((url) => exec("open", [url]))))))
+      .when(Boolean(foot), (e) => e.child(div().id(`hover-${area}-foot`).flex_none().px(10).py(5).border_t(1).border_color(t.border).text_size(11).text_color(t.accent)
+        .truncate().cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(foot[1])
+        .on_click((_e, cx) => { cx.stop_propagation(); const go = foot[2]; this.hideHover(cx); go(cx); cx.notify(); }).child(foot[0])));
+  }
+
   // The box a line comment is written in: at the foot of the diff, so the diff stays in view.
   composer(t) {
     const c = this.compose;
@@ -2922,6 +3069,7 @@ export default class PrReview extends View {
             .on_size_change((size, cx) => {
               // The size comes in the window's pixels; the wrapping widths are the layout's (zoom 1).
               const w = unzoom(size.width);
+              this.paneH = unzoom(size.height);
               if (Math.abs((this.paneW ?? 0) - w) < 8) return;
               this.paneW = w;
               this.rebuild();
@@ -2935,6 +3083,7 @@ export default class PrReview extends View {
                 // span them); a press on the text starts selecting it.
                 .on_mouse_down("left", (e, cx) => {
                   const p = localOf(e);
+                  this.hideHover(cx);
                   // A drag or a selection that ended off the row it began on left no click to clear these.
                   this.dragged = false; this.selDone = false;
                   this.pressX = p?.x ?? null; this.pressW = unzoom(e.bounds?.width) ?? null; this.pressShift = Boolean(e.modifiers?.shift);
@@ -2965,8 +3114,10 @@ export default class PrReview extends View {
                   const key = x < PLUS_W ? `${p.x < half ? "l" : "r"}${Math.floor(p.y / 6)}` : null;
                   if (key !== this.hoverKey) { this.hoverKey = key; moved = true; }
                   if (moved) cx.notify();
+                  this.hoverMove("diff", p, unzoom(e.bounds?.width) ?? 0, null, cx);
                 })
-                .on_hover((on, cx) => { if (!on && this.hoverRow != null) { this.hoverRow = null; cx.notify(); } })
+                .on_hover((on, cx) => { if (!on) this.hideHover(cx); if (!on && this.hoverRow != null) { this.hoverRow = null; cx.notify(); } })
+                .on_scroll_wheel((_e, cx) => this.hideHover(cx))
                 // A drag that started on a + ends wherever the button is let go; so does a selection.
                 .on_mouse_up("left", (_e, cx) => {
                   if (this.drag) { this.dragged = this.endDrag(); cx.notify(); }
@@ -2984,6 +3135,7 @@ export default class PrReview extends View {
                 })
                 .track_scroll(this.diffScroll).size_full())))
             .child(Scrollbar.vertical("pr-diff").viewport_from_layout().absolute().inset_0())
+            .children([this.hoverPop(t, "diff", null, this.paneW ?? 0, this.paneH ?? 0)].filter(Boolean))
             .when(this.diffBusy, (e) => e.child(div().absolute().top(10).left(14).text_color(t.dim).child(L("差分を読み込み中…", "Loading the diff…"))))
             .when(!this.diffBusy && this.rows.length === 0 && !this.note, (e) => e.child(div().absolute().top(10).left(14).text_color(t.dim).child(L("この PR には表示できる差分がありません。", "This pull request has no diff to show."))))))
           .when(Boolean(this.compose), (e) => e.child(this.composer(t)))))

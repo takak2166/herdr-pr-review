@@ -19,6 +19,7 @@ import { fileAt, definitions, references, goplsReferences, goplsDefinition, blam
 import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
 import { ensureTests, showTests, testsPane, isGoTest, pressTestRow } from "./tests.js";
+import { loadMerge, rerunCi, mergePane } from "./merge.js";
 
 // The lists are asked for again this often.
 const LIST_MS = 300000;
@@ -433,6 +434,8 @@ export default class PrReview extends View {
       const to = prs[prs.findIndex((pr) => pr.url === this.picked?.url) + (c === "next" ? 1 : -1)];
       if (to) this.pick(to, cx);
     } else if (c === "info" || c === "send") this.side = this.side === c ? null : c;
+    // `merge`: the merge pane of your own pull request, opened or closed (as its button; merging stays a press).
+    else if (c === "merge" && this.picked?.mine) { this.side = this.side === "merge" ? null : "merge"; if (this.side === "merge") loadMerge(this, this.picked, cx); }
     else if (c === "ask") this.pressAsk();
     // `ask-1`: asks the first of the questions "Ask" offers, as pressing it does.
     else if (/^ask-\d+$/.test(c)) { const p = this.prompts()[Number(c.slice(4)) - 1]; if (p && this.picked) this.ask(p, cx); }
@@ -772,6 +775,7 @@ export default class PrReview extends View {
     this.compose = null;
     this.confirm = null;
     this.sendError = null;
+    if (this.side === "merge") { if (pr.mine) loadMerge(this, pr, cx); else this.side = null; }
     this.diffBusy = true;
     this.rebuild();
     cx.notify();
@@ -2302,6 +2306,11 @@ export default class PrReview extends View {
         .when(Boolean(this.research?.findings.length), (el) => el.child(button("b-research-copy", L("全部コピー", "Copy all"), L("下調べを全部、ファイルと行つきでコピー", "Copy every finding, with its file and line"), false, (_e, cx) => this.copyFindings(this.research.findings, cx))))
         .child(button("b-ask", L(`${agent.name} に聞く`, `Ask ${agent.name}`), this.chatTab() ? L("この PR の会話を右に開き、続けて聞く", "Open this pull request's session on the right and ask on") : L(`この PR について ${agent.name} に聞く（右に開きます。エージェントは PR 一覧の下で切り替えられます）`, `Ask ${agent.name} about this pull request (opens on the right; change the agent below the list)`), this.askOpen, (_e, cx) => { this.pressAsk(); cx.notify(); }))
         .child(button("b-send", drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
+        // Your own pull request: merged from here (merge.js), and its failed CI run again.
+        .when(pr.mine && failing(pr), (el) => el.child(button("b-rerun", this.rerunning === pr.url ? L("再実行中…", "Starting…") : L("CI を再実行", "Run CI again"),
+          L("この commit で失敗した GitHub Actions の、失敗したジョブを再実行する", "Run the failed jobs of this commit's failed GitHub Actions again"), false, (_e, cx) => rerunCi(this, pr, cx))))
+        .when(pr.mine, (el) => el.child(button("b-merge", L("マージ", "Merge"), L("GitHub がマージできると言えば、ここからマージする（スタックは下からまとめて）", "Merge from here when GitHub says it can (a stack together, from the bottom)"),
+          this.side === "merge", (_e, cx) => { this.side = this.side === "merge" ? null : "merge"; this.confirm = null; if (this.side === "merge") loadMerge(this, pr, cx); cx.notify(); })))
         .child(div().id("open-pr").flex_none().px(8).h(24).flex().items_center().rounded(8).bg(t.solid).text_color(t.solid_foreground).text_size(12).cursor_pointer()
           .hover((s) => s.opacity(0.85)).tooltip(pr.url).on_click(() => exec("open", [pr.url])).child(L("GitHub で開く", "Open on GitHub"))))
       .child(h_flex().gap(8).items_center().text_size(12).text_color(t.muted)
@@ -2917,10 +2926,10 @@ export default class PrReview extends View {
           .when(Boolean(this.compose), (e) => e.child(this.composer(t)))))
         .when(Boolean(this.side), (e) => e.child(this.grip(t, "side", -1)).child(v_flex().w(this.widths.side).flex_none().min_h(0).bg(t.chrome)
           .child(h_flex().h(28).flex_none().px(12).items_center().text_size(11).font_medium().text_color(t.dim).border_b(1).border_color(t.border)
-            .child(div().flex_1().child(this.side === "info" ? L("PR の情報", "Details") : L("レビューを送信", "Submit review")))
+            .child(div().flex_1().child(this.side === "info" ? L("PR の情報", "Details") : this.side === "merge" ? L("マージ", "Merge") : L("レビューを送信", "Submit review")))
             .child(div().id("side-close").w(18).h(18).flex().items_center().justify_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_click((_e, cx) => { this.side = null; this.confirm = null; cx.notify(); }).child(ico("x", 12, t.dim))))
-          .child(this.side === "info" ? this.info(t) : this.sendPane(t)))));
+          .child(this.side === "info" ? this.info(t) : this.side === "merge" ? mergePane(this, t) : this.sendPane(t)))));
   }
 
   // ---- the bar over the agent's session -----------------------------------

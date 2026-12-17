@@ -117,6 +117,82 @@ export async function prDetail(pr) {
   };
 }
 
+// Pictures uploaded to GitHub (drag-and-drop into a description): only the login may read them.
+const UPLOADED = /^https:\/\/github\.com\/(user-attachments|[^/]+\/[^/]+)\/assets\/[\w-]+$/;
+const IMAGES = "data/pr-review/images";
+
+const PICTURE = /!\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)|<img\b[^>]*>/gi;
+
+// The uploaded pictures written in `text` (Markdown `![alt](url)` or HTML `<img>`) as `{ url, alt }`,
+// and `text` without them; other pictures stay in the text.
+function picturesIn(text) {
+  const pics = [];
+  const rest = text.replace(PICTURE, (all, mdAlt, mdUrl) => {
+    const tag = all.startsWith("<");
+    const url = tag ? /\bsrc=["']([^"']+)["']/i.exec(all)?.[1] : mdUrl;
+    if (!url || !UPLOADED.test(url)) return all;
+    pics.push({ url, alt: (tag ? /\balt=["']([^"']*)["']/i.exec(all)?.[1] : mdAlt) ?? "" });
+    return "";
+  });
+  return { pics, text: rest.trim() };
+}
+
+// A table row's cells (pipes escaped as \| stay in their cell).
+const cellsOf = (line) => line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim());
+
+/** A description in the parts the review screen draws: `{ kind: "text", text }` (Markdown),
+ *  `{ kind: "pics", pics }` (a line of uploaded pictures alone) and `{ kind: "table", head, rows }`
+ *  (a table with uploaded pictures in it: each cell `{ text, pics }`). Code blocks stay text. */
+export function bodyParts(text) {
+  const parts = [];
+  const lines = text.split("\n");
+  let prose = [], fence = null;
+  const flush = () => { if (prose.join("\n").trim()) parts.push({ kind: "text", text: prose.join("\n") }); prose = []; };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const open = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) { if (open && open[1][0] === fence[0] && open[1].length >= fence.length) fence = null; prose.push(line); continue; }
+    if (open) { fence = open[1]; prose.push(line); continue; }
+    if (/^\s*\|/.test(line) && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1] ?? "")) {
+      let end = i + 2;
+      while (end < lines.length && /^\s*\|/.test(lines[end])) end++;
+      const table = lines.slice(i, end);
+      if (table.some((l) => picturesIn(l).pics.length)) {
+        flush();
+        const cell = (c) => picturesIn(c);
+        parts.push({ kind: "table", head: cellsOf(table[0]).map(cell), rows: table.slice(2).map((l) => cellsOf(l).map(cell)) });
+      } else prose.push(...table);
+      i = end - 1;
+      continue;
+    }
+    const alone = picturesIn(line);
+    if (alone.pics.length && !alone.text) { flush(); parts.push({ kind: "pics", pics: alone.pics }); continue; }
+    prose.push(line);
+  }
+  flush();
+  return parts;
+}
+
+// Reads an uploaded picture once into IMAGES, named after its address with the extension its kind
+// calls for, and prints that file and what `file` says of it.
+const FETCH_IMAGE = `for f in "$2".*; do case "$f" in *.part) continue;; esac; [ -s "$f" ] && { echo "$f"; file -b "$f"; exit 0; }; done
+mkdir -p "$(dirname "$2")" || exit 1
+gh api "$1" > "$2.part" || { rm -f "$2.part"; exit 1; }
+case "$(file -b --mime-type "$2.part")" in image/png) e=png;; image/jpeg) e=jpg;; image/gif) e=gif;; image/webp) e=webp;; *) echo "not a picture: $(file -b --mime-type "$2.part")" >&2; rm -f "$2.part"; exit 1;; esac
+mv "$2.part" "$2.$e" && echo "$2.$e" && file -b "$2.$e"`;
+
+/** Uploaded picture `url`, read with the login once into IMAGES: `{ src, w, h }`, `src` under the
+ *  app's home (for `image()`), the size as `file` reads it. */
+export async function imageFile(url) {
+  const r = await exec("sh", ["-c", FETCH_IMAGE, "sh", url, `${appHome()}/${IMAGES}/${url.split("/").slice(3).join("_")}`], { timeout: 60000 });
+  if (r.code !== 0) throw new Error((r.stderr.trim().split("\n")[0] || `exit ${r.code}`).slice(0, 200));
+  const [file, kind = ""] = r.stdout.trim().split("\n");
+  // The last "W x H" (a JPEG's density comes before its size).
+  const size = [...kind.matchAll(/(\d+) ?x ?(\d+)/g)].pop();
+  if (!size) throw new Error(L(`画像の大きさが分かりません（${kind.slice(0, 60)}）`, `Unknown picture size (${kind.slice(0, 60)})`));
+  return { src: `${IMAGES}/${file.split("/").pop()}`, w: Number(size[1]), h: Number(size[2]) };
+}
+
 /** A pull request's diff. GitHub refuses the whole diff of a very large pull request, so that
  *  case is put together from the per-file patches instead (files without one are named only). */
 export async function prDiff(pr, stage) {

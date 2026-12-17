@@ -11,7 +11,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents } from "herdr";
 import * as fs from "fs/promises";
-import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed } from "./github.js";
+import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imageFile } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
@@ -231,6 +231,8 @@ const findingLabel = (f, mine) => [
   f.kind === "mismatch" ? L("食い違い", "Mismatch") : f.kind === "supplement" ? L("補足", "Supplement") : mine ? L("説明を書く場所", "To explain") : L("説明がない", "Unexplained"),
 ].filter(Boolean).join(" · ");
 // Text as GitHub shows it: template comments are left out (and would otherwise swallow what follows them).
+// How tall a description's picture is drawn at most (px): a long screenshot is shrunk to fit.
+const PIC_MAX_H = 640;
 const shownText = (text, max) => text.replace(/<!--[\s\S]*?-->/g, "").trim().slice(0, max);
 
 function ago(iso) {
@@ -766,6 +768,7 @@ export default class PrReview extends View {
     this.forward = [];
     this.candidates = null;
     this.detail = null;
+    this.pics = null;
     this.openResolved = new Set();
     this.research = null;
     this.researchError = null;
@@ -792,6 +795,7 @@ export default class PrReview extends View {
       prDetail(pr).then((detail) => {
         if (!still()) return;
         this.detail = detail;
+        this.loadPics(pr, detail.body, cx);
         this.rebuild();
         cx.notify();
       }, (e) => { if (still()) { this.note = String(e?.message ?? e); cx.notify(); } });
@@ -2764,6 +2768,59 @@ export default class PrReview extends View {
         .child(button("draft-save", c.edit ? (this.editing ? L("保存中…", "Saving…") : L("GitHub に保存（⌘Enter）", "Save on GitHub (⌘Enter)")) : L("保存（⌘Enter）", "Save (⌘Enter)"), true, (_e, cx) => this.saveDraft(cx))));
   }
 
+  // The description in parts (bodyParts) with its uploaded pictures (`pics`: `{ url, parts, files }`, files
+  // by address: `{ src, w, h }` or `{ error }`), read one by one with the login: GitHub shows them only to
+  // those signed in.
+  loadPics(pr, body, cx) {
+    const parts = bodyParts(shownText(body, 12000));
+    const pics = this.pics = { url: pr.url, parts, files: {} };
+    const urls = [...new Set(parts.flatMap((p) => p.kind === "pics" ? p.pics : p.kind === "table" ? [...p.head, ...p.rows.flat()].flatMap((c) => c.pics) : []).map((p) => p.url))];
+    if (!urls.length || checking()) return;
+    cx.spawn(async (cx) => {
+      for (const url of urls) {
+        try { pics.files[url] = await imageFile(url); } catch (e) { pics.files[url] = { error: String(e?.message ?? e) }; }
+        if (this.pics !== pics) return;
+        cx.notify();
+      }
+    });
+  }
+
+  // The description as GitHub shows it, its uploaded pictures in place: the tables with pictures drawn
+  // here (Markdown can't show a picture that needs the login), each picture as wide as its room
+  // allows and at most PIC_MAX_H tall; a press opens it in the system's viewer.
+  bodyView(t, pr, text) {
+    const pics = this.pics?.url === pr.url ? this.pics : { parts: [{ kind: "text", text }], files: {} };
+    const room = Math.max(120, (this.infoW ?? 400) - 24);
+    const md = (id, s) => div().min_w(0).text_color(t.foreground).child(TextView.markdown(id, s));
+    const picture = (id, p, w) => {
+      const f = pics.files[p.url];
+      if (!f?.src) return div().text_size(11).text_color(f?.error ? t.blocked : t.dim).child(f?.error ? L(`${p.alt || "画像"} を読めませんでした: ${f.error}`, `Could not read ${p.alt || "the picture"}: ${f.error}`) : L("画像を読み込み中…", "Loading the picture…"));
+      const s = Math.min(1, w / f.w, PIC_MAX_H / f.h);
+      return div().id(id).flex_none().w(f.w * s).h(f.h * s).rounded(R.sm).border(1).border_color(t.border).cursor_pointer()
+        .tooltip([p.alt, L(`${f.w}×${f.h}・押すとプレビューで開く`, `${f.w}×${f.h} · Press to open in the viewer`)].filter(Boolean).join("\n"))
+        .on_click(() => exec("open", [`${appHome()}/${f.src}`]))
+        .child(image(f.src).size_full());
+    };
+    const cellView = (id, c, w, head) => v_flex().gap(6).min_w(0)
+      .when(Boolean(c.text), (el) => el.child(md(`${id}-md`, c.text).when(head, (e) => e.font_bold())))
+      .children(c.pics.map((p, k) => picture(`${id}-p${k}`, p, w)));
+    return v_flex().gap(10).children(pics.parts.map((part, i) => {
+      const id = `body-${pr.url}-${i}`;
+      if (part.kind === "text") return md(id, part.text);
+      if (part.kind === "pics") return v_flex().gap(8).children(part.pics.map((p, k) => picture(`${id}-${k}`, p, room)));
+      // Columns with pictures get twice the room of those with text alone.
+      const n = Math.max(part.head.length, ...part.rows.map((r) => r.length));
+      const weight = [...Array(n)].map((_, c) => (part.rows.some((r) => r[c]?.pics.length) ? 2 : 1));
+      const unit = (room - 16 * n) / weight.reduce((a, b) => a + b, 0);
+      const row = (cells, k, head) => h_flex().items_start().border_t(k ? 1 : 0).border_color(t.border).when(head, (el) => el.bg(t.raised))
+        .children([...Array(n)].map((_, c) => div().flex_none().w(unit * weight[c] + 16).p(8).border_l(c ? 1 : 0).border_color(t.border)
+          .child(cellView(`${id}-${k}-${c}`, cells[c] ?? { text: "", pics: [] }, unit * weight[c], head))));
+      return v_flex().flex_none().rounded(R.sm).border(1).border_color(t.border)
+        .child(row(part.head, 0, true))
+        .children(part.rows.map((r, k) => row(r, k + 1, false)));
+    }));
+  }
+
   section(t, id, title, count, body) {
     const open = Boolean(this.open[id]);
     return v_flex().flex_none().border_b(1).border_color(t.border)
@@ -2783,10 +2840,11 @@ export default class PrReview extends View {
       .when(Boolean(text), (el) => el.child(div().text_color(t.foreground).child(TextView.markdown(`md-${pr.url}-${i}`, shownText(text, 4000)))));
     const outdated = d.threads.filter((c) => c.outdated).length;
     return v_flex().id("info-scroll").flex_1().min_h(0).overflow_y_scrollbar()
+      .on_size_change((size, cx) => { const w = size.width / (settings().zoom ?? 1); if (Math.abs((this.infoW ?? 0) - w) >= 1) { this.infoW = w; cx.notify(); } })
       .child(this.section(t, "people", L("担当とラベル", "Assignees and labels"), null, () => v_flex().gap(4).text_color(t.muted)
         .child(div().child(`${L("担当", "Assignees")}: ${pr.assignees.join(", ") || L("なし", "none")}`))
         .child(h_flex().gap(6).flex_wrap().child(div().child(`${L("ラベル", "Labels")}:`)).children(pr.labels.length ? pr.labels.map((l) => div().px(6).rounded(8).bg(l.color + "40").text_color(t.foreground).child(l.name)) : [div().child(L("なし", "none"))]))))
-      .child(this.section(t, "body", L("本文", "Description"), null, () => shownText(d.body, 12000) ? div().text_color(t.foreground).child(TextView.markdown(`body-${pr.url}`, shownText(d.body, 12000))) : div().text_color(t.dim).child(L("本文はありません。", "No description."))))
+      .child(this.section(t, "body", L("本文", "Description"), null, () => shownText(d.body, 12000) ? this.bodyView(t, pr, shownText(d.body, 12000)) : div().text_color(t.dim).child(L("本文はありません。", "No description."))))
       .child(this.section(t, "commits", L("コミット", "Commits"), d.commits.length, () => v_flex().gap(4).children(d.commits.map((c) => h_flex().gap(8)
         .child(div().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(t.dim).child(c.oid))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.title))))))

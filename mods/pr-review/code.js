@@ -192,6 +192,17 @@ export async function goplsDefinition(pr, name, path, line, nth = 1) {
   return impls.length ? [...impls, ...places.filter((d) => d.via?.kind === "iface")] : places;
 }
 
+/** Has gopls read the pull request's head commit before the first question about it (goplsHover,
+ *  goplsDefinition, goplsReferences): asks about the package clause of Go file `path`, which opens
+ *  gopls' session for that commit and loads its code (some seconds for a large module, a tenth of one
+ *  after). Nothing without a clone, as those questions can't be asked then. */
+export async function warmGo(pr, path) {
+  if (ext(path) !== "go" || !(await cloneOf(pr))) return;
+  const lines = (await fileAt(pr, path)).split("\n");
+  const at = lines.findIndex((l) => /^package\s+\w+/.test(l));
+  if (at >= 0) await gopls(pr, /^package\s+(\w+)/.exec(lines[at])[1], path, at + 1, "hover", 1);
+}
+
 /** What gopls says of a Go name, as a hover does: `{ code, doc, link }` -- its declaration (Go), its doc
  *  comment (Markdown) and its page on pkg.go.dev (null for code of this repository) -- or null when
  *  it says nothing. The list of a type's methods gopls adds is left out. Throws as goplsDefinition does. */

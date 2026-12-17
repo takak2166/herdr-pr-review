@@ -15,7 +15,7 @@ import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComm
 import { parseDiff, treeOrder } from "./diff.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
-import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, definitionBlock, blameLine, wordAt } from "./code.js";
+import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, warmGo, definitionBlock, blameLine, wordAt } from "./code.js";
 import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
 import { ensureTests, showTests, testsPane, isGoTest, pressTestRow } from "./tests.js";
@@ -365,6 +365,8 @@ export default class PrReview extends View {
     this.hover = null;
     this.hoverCache = new Map();
     this.hoverToken = 0;
+    // The head commits gopls has been asked to read ahead (warmGo).
+    this.warmed = new Set();
     // The row of the diff last clicked: where the code opens, and where Ctrl+- comes back to.
     this.diffAt = null;
     this.drag = null;
@@ -829,6 +831,7 @@ export default class PrReview extends View {
         ].filter(Boolean).join("\n") || null;
         this.file = (this.files.find((f) => !this.isViewed(f)) ?? this.files[0])?.path ?? null;
         this.rebuild();
+        this.warmGo(pr, cx);
       } catch (e) {
         if (still()) this.note = String(e?.message ?? e);
       }
@@ -2736,6 +2739,16 @@ export default class PrReview extends View {
     this.markWord = word;
     this.mark = name;
     this.markAt = name ? i : -1;
+  }
+
+  // A Go pull request: gopls reads its head commit now, in the background, so the first hover, F12 or
+  // Shift+F12 on it answers at once rather than after the seconds that reading takes. Once per commit.
+  // A failure here is not said: it is the question that needs gopls that says why it can't answer.
+  warmGo(pr, cx) {
+    const go = this.files.find((f) => !f.deleted && f.path.endsWith(".go"));
+    if (!go || checking() || this.warmed.has(pr.sha)) return;
+    this.warmed.add(pr.sha);
+    cx.spawn(async () => { try { await warmGo(pr, go.path); } catch { /* said by the question that needs gopls */ } });
   }
 
   // The name under the pointer at `p` (the area's own px) in the diff (`area` "diff", `w` its width) or

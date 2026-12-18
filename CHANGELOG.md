@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## v0.12.0 — 2026-12-18
+
+- A changed line marks the words that changed, as GitHub does: a removed line and the added line
+  after it are compared word by word, and what differs gets a stronger red or green, in split and
+  unified diffs alike, over the syntax colors. Two lines with little in common are left whole, the
+  whole line being the change.
+
 ## v0.11.0 — 2026-12-17
 
 - Resting the pointer on a name in the diff or the code view shows its definition in a card over the

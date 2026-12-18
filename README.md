@@ -3,7 +3,7 @@
 A [Herdr](https://herdr.dev) layout for reviewing GitHub pull requests. [日本語](README.ja.md)
 
 - Your pull requests and review requests, grouped by what to do next: To review, To fix, Waiting, Watching
-- The diff file by file, from a folder tree (tests and generated files grouped after the code), with syntax colors (unified or split), and GitHub's Viewed marks
+- The diff file by file, from a folder tree (tests and generated files grouped after the code), with syntax colors (unified or split) and the words a changed line changed marked as GitHub marks them, and GitHub's Viewed marks
 - Line and multi-line comments and replies, drafted locally (a half-written one is kept when you move on) and submitted as one review, or a reply sent on its own at once; resolved threads stay folded until clicked; comments on outdated lines shown at the end of their file; copy a draft, or all of them, with its file and line
 - Go tests as a list of cases: those the pull request adds, changes (with the fields that changed) and removes, the functions it changes whose tests it leaves as they were, and every test of the repository with a search; press a case to go to its lines
 - A preview of Markdown files: press a block (heading, paragraph, list item, table, quote, code) to comment on its lines, or press a comment to jump to its lines; changed lines marked at the left (added, rewritten, deleted), with the lines before and after, changed words marked, on the mark; code fences colored by language; Mermaid diagrams drawn as SVG, enlarged with a click and dragged about
@@ -22,7 +22,7 @@ A [Herdr](https://herdr.dev) layout for reviewing GitHub pull requests. [日本�
 Ask Herdr's agent, naming a version (a git tag; see [CHANGELOG.md](CHANGELOG.md)):
 
 ```
-Add the layout from github.com/takak2166/herdr-pr-review at tag v0.11.0
+Add the layout from github.com/takak2166/herdr-pr-review at tag v0.12.0
 ```
 
 It copies the files and merges the keys as Herdr's guide says. By hand: copy `layouts/pr-review.json` and `mods/pr-review/` from the tag to the same places under `~/.config/herdr-app/`, merge `keys.json` into yours, then switch with `ctrl-shift-l` (or `layout.switch {name: "pr-review"}`).
@@ -34,7 +34,7 @@ Herdr has no package manager: a layout is files in `~/.config/herdr-app/`, and n
 Herdr's guide tells an agent never to overwrite a name that is taken, so asking it to "add" the layout again makes a second copy (`pr-review-2`). Say that it is an update instead:
 
 ```
-Update the herdr-pr-review layout to tag v0.11.0 from github.com/takak2166/herdr-pr-review.
+Update the herdr-pr-review layout to tag v0.12.0 from github.com/takak2166/herdr-pr-review.
 Replace mods/pr-review/ and layouts/pr-review.json in place (overwriting is fine),
 and merge any new keys from its keys.json.
 ```

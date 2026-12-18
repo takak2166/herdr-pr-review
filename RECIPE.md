@@ -41,7 +41,11 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 4. **The diff**, one file at a time. A bar: `Prev` / `Next`, the path, tags, a hint or the marked
    name with its count and ‹ › ×, `Split` / `Unified` (a file with one side is always unified),
    `Viewed`. Rows 20px: [+ 20][line number 40][mark 8] then the code; split, each half wraps. Added
-   lines `ansi2` at 9% behind, removed `ansi1`. Comments as cards under their line (author, age,
+   lines `ansi2` at 9% behind, removed `ansi1`. Removed lines pair in order with the added lines right
+   after them; in a pair, the words (letters, digits and `_` runs, spaces, single other characters)
+   the other line lacks get the line's color at 30% (by the longest common run of words), unless the
+   two share less than 40% of their non-space characters. Selection, search hits and the marked name
+   draw over it. Comments as cards under their line (author, age,
    limited Markdown: quotes, code, bold, headings, lists, shields badges); drafts in the accent color.
    The composer opens at the foot.
 5. **The side pane** (400px; 280–800) for `Details`, `Submit review` or `Merge`.
@@ -319,6 +323,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   a click shows the files as a tree and the first file not viewed.
 - The language switch turns every label between English and Japanese.
 - Marking a file Viewed shows as Viewed on GitHub's page; the next file opens.
+- A line changing `userID` to `ownerID` shows only those words in the stronger red and green, on both sides.
 - Hovering a diff line shows its `+`; a drag from a `+` across lines opens a range comment.
 - A draft sent with `Submit review` appears on GitHub as one review.
 - `返信だけ送る` pressed twice in a reply box posts the reply in its thread, with no review.

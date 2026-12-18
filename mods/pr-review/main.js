@@ -18,7 +18,7 @@ import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js"
 import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, warmGo, definitionBlock, blameLine, wordAt } from "./code.js";
 import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
-import { ensureTests, showTests, testsPane, isGoTest, pressTestRow } from "./tests.js";
+import { ensureTests, showTests, testsPane, isGoTest, pressTestRow, wordDiff } from "./tests.js";
 import { loadMerge, rerunCi, mergePane } from "./merge.js";
 
 // The lists are asked for again this often.
@@ -74,6 +74,37 @@ const defaultPrompts = () => [
 const CHAT_SUFFIX = " review", OLD_CHAT_SUFFIX = " レビュー";
 const isChatTab = (name) => name.endsWith(CHAT_SUFFIX) || name.endsWith(OLD_CHAT_SUFFIX);
 // What a file with no lines in the diff says instead (diff.js marks why).
+// A removed line and the added line paired with it, as GitHub marks them: each side's pieces with
+// `changed` ("-" or "+", the line's kind) on the words the other side lacks. Lines that share less
+// than SAME_MIN of their non-space characters are left as they are: the whole line is the change.
+const SAME_MIN = 0.4;
+function markChanges(del, add) {
+  const [ox, oy] = wordDiff(del.text, add.text);
+  const solid = (s) => s.replace(/\s/g, "").length;
+  const same = ox.filter((p) => !p.on).reduce((n, p) => n + solid(p.text), 0);
+  if (same < SAME_MIN * Math.min(solid(del.text), solid(add.text))) return;
+  del.segs = withChanges(del.segs, ox, "-");
+  add.segs = withChanges(add.segs, oy, "+");
+}
+// `segs` cut where `diff`'s pieces (`{ text, on }`, over the same text) start and end, `changed: sign` where on.
+function withChanges(segs, diff, sign) {
+  const spans = [];
+  let at = 0;
+  for (const p of diff) { const n = [...p.text].length; if (p.on) spans.push([at, at + n]); at += n; }
+  const out = [];
+  at = 0;
+  for (const sg of segs) {
+    const n = [...sg.text].length;
+    const cuts = [...new Set([at, at + n, ...spans.flat().filter((x) => x > at && x < at + n)])].sort((a, b) => a - b);
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const piece = sliceSegs([sg], cuts[k] - at, cuts[k + 1] - at)[0];
+      out.push({ ...piece, changed: spans.some(([x, y]) => cuts[k] >= x && cuts[k + 1] <= y) ? sign : null });
+    }
+    at += n;
+  }
+  return out;
+}
+
 const emptyText = (why) => (why === "renamed" ? L("中身の変更はありません（名前の変更のみ）", "No change to the content (renamed only)") : L("表示できる差分がありません（バイナリか、大きすぎるファイル）", "No diff to show (binary, or too large)"));
 // The code view's language for a file, by its extension (as the shipped file viewer names them).
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", cjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
@@ -1380,6 +1411,14 @@ export default class PrReview extends View {
       if (row.kind !== "+") oldState = state;
       if (row.kind !== "-") newState = state;
     }
+    // Removed lines pair with the added lines right after them, in order, for the words that changed.
+    for (let k = 0; k < file.rows.length;) {
+      if (file.rows[k].kind !== "-") { k++; continue; }
+      const dels = [], adds = [];
+      while (file.rows[k]?.kind === "-") dels.push(file.rows[k++]);
+      while (file.rows[k]?.kind === "+") adds.push(file.rows[k++]);
+      for (let j = 0; j < Math.min(dels.length, adds.length); j++) if (dels[j].segs && adds[j].segs) markChanges(dels[j], adds[j]);
+    }
   }
 
   // A line's colored pieces, drawn in a row. Three things can lie over the colors: the part selected
@@ -1388,7 +1427,9 @@ export default class PrReview extends View {
   codeLine(segs, t, sel = null) {
     const color = segColors(t);
     const query = this.findQuery();
-    if (!sel && !this.mark && !query) return segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).child(sg.text));
+    // A word a removed or added line changed (markChanges): the line's color, stronger.
+    const changedBg = (sign) => (sign === "-" ? t.ansi1 : t.ansi2) + "4d";
+    if (!sel && !this.mark && !query) return segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).when(Boolean(sg.changed), (e) => e.bg(changedBg(sg.changed))).child(sg.text));
     // Spans over the line, in characters (code points).
     const text = segs.map((sg) => sg.text).join("");
     const cp = (u16) => [...text.slice(0, u16)].length;
@@ -1406,18 +1447,19 @@ export default class PrReview extends View {
     for (const [x, y] of [...marks, ...finds, ...(sel ? [[Math.max(0, sel[0]), Math.min(end, sel[1])]] : [])]) { cuts.add(x); cuts.add(y); }
     const at = [...cuts].filter((x) => x >= 0 && x <= end).sort((a, b) => a - b);
     const chars = [...text];
-    const kindAt = [];
+    const kindAt = [], changedAt = [];
     let k = 0;
-    for (const sg of segs) for (const _ of sg.text) kindAt[k++] = sg.kind;
+    for (const sg of segs) for (const _ of sg.text) { changedAt[k] = sg.changed; kindAt[k++] = sg.kind; }
     const out = [];
     for (let j = 0; j + 1 < at.length; j++) {
       const a = at[j], b = at[j + 1];
       if (b <= a) continue;
-      const picked = Boolean(sel) && a >= sel[0] && b <= sel[1], found = within(finds, a, b), marked = within(marks, a, b), kind = kindAt[a];
+      const picked = Boolean(sel) && a >= sel[0] && b <= sel[1], found = within(finds, a, b), marked = within(marks, a, b), kind = kindAt[a], changed = changedAt[a];
       out.push(div().flex_none().when(Boolean(kind), (e) => e.text_color(color[kind]))
         .when(picked, (e) => e.bg(t.selection))
         .when(!picked && found, (e) => e.bg(t.ansi3 + "59").rounded(2))
         .when(!picked && !found && marked, (e) => e.bg(t.accent + "4d").rounded(2))
+        .when(!picked && !found && !marked && Boolean(changed), (e) => e.bg(changedBg(changed)))
         .child(chars.slice(a, b).join("")));
     }
     return out;

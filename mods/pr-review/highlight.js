@@ -97,7 +97,7 @@ export function sliceSegs(segs, start, end) {
   for (const s of segs) {
     const chars = [...s.text];
     const a = Math.max(start, at), b = Math.min(end, at + chars.length);
-    if (b > a) out.push({ text: chars.slice(a - at, b - at).join(""), kind: s.kind });
+    if (b > a) out.push({ ...s, text: chars.slice(a - at, b - at).join("") });
     at += chars.length;
     if (at >= end) break;
   }

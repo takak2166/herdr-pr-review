@@ -27,8 +27,10 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    whose base is in the same group sits right under it, set in 16px with a corner icon.
 2. **The pull request's bar**: title, `owner/repo #n`, author, `head → base`, `+add −del`, file
    count, status tags (dot or icon + word: Draft, Approved / Changes requested / Review required,
-   checks). Buttons `Code`, `Details`, `Ask <agent>` (`Ask Claude Code`), `Submit review` (with the draft count),
-   on your own pull request `Run CI again` (when its checks failed) and `Merge`, then `Open on GitHub` (solid). `Ask <agent>` opens a row of question chips and an input.
+   checks; research counts by severity, `must n` `should n` `nits n`, when there are findings). Buttons in groups
+   split by a thin line: a segmented `Diff | Code | Tests`; `Details`, `Research`, `Ask <agent>` (`Ask Claude Code`); `Submit review` (with the draft count),
+   on your own pull request `Run CI again` (when its checks failed) and `Merge`, then `Open on GitHub` (a link with an icon).
+   One button is filled: `Submit review`, or `Merge` on your own pull request. Buttons and inputs have 4px corners, cards 8px. `Ask <agent>` opens a row of question chips and an input.
 3. **The files** (250px; 160–560): `Viewed N / M` over a tree. Folders (chevron, `name/`, folded by
    a click; a folder holding one folder is joined with it), then files: a Viewed checkbox, the name,
    `Added` / `Deleted` / `Renamed`, the count of comments on it, a research badge (findings not
@@ -40,14 +42,18 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    by their whole path.
 4. **The diff**, one file at a time. A bar: `Prev` / `Next`, the path, tags, a hint or the marked
    name with its count and ‹ › ×, `Split` / `Unified` (a file with one side is always unified),
-   `Viewed`. Rows 20px: [+ 20][line number 40][mark 8] then the code; split, each half wraps. Added
+   `Viewed`, a `Keys` chip (its tooltip lists the keys and what the mouse does). The list folds to a 44px rail
+   (`<` at its top or `pr-review.fold-list`; kept across starts). Rows 20px: [+ 20][line number 40][mark 8] then the code; split, each half wraps. Added
    lines `ansi2` at 9% behind, removed `ansi1`. Removed lines pair in order with the added lines right
    after them; in a pair, the words (letters, digits and `_` runs, spaces, single other characters)
    the other line lacks get the line's color at 30% (by the longest common run of words), unless the
    two share less than 40% of their non-space characters. Selection, search hits and the marked name
    draw over it. Comments as cards under their line (author, age,
    limited Markdown: quotes, code, bold, headings, lists, shields badges); drafts in the accent color.
-   The composer opens at the foot.
+   The composer opens at the foot. A hunk header reads `Show N lines above` (with how many are left
+   when more than 20) with an arrow, on a raised band: a press shows 20 more of the head file's lines
+   above it (`expand.js`); a row after the last hunk shows those below. A gap of one line is shown at
+   once. Shown lines take no comments, as on GitHub.
 5. **The side pane** (400px; 280–800) for `Details`, `Submit review` or `Merge`.
 6. **The agent pane** on the right (560px; 360–1100, hidden until asked): a bar of the pull
    requests' agent tabs and the tab's terminal.
@@ -258,7 +264,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - herdr: `exec`, `hc`, `run` (`layout.show` / `layout.hide`, `tab.new`, `tab.select`, `tab.close`),
   `knownAgents`, `spaces`, `panes`, `theme`, `settings` (font and zoom), `notify`, `nextCommand`, `appHome`,
   `readTextFile`, `home`.
-- `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys.
+- `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys. Labels
+  come from `keys()` at run time (`⇧⌘J`), so a key someone rebinds shows as theirs.
 - `data/pr-review/images/`: the description's uploaded pictures, fetched once.
 - `data/pr-review/config.json` (optional): `tabs` (with `alert`), `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`, `models`).
 - `data/pr-review/research/`: the research kept per pull request and head commit.

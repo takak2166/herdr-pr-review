@@ -3,7 +3,7 @@
 A [Herdr](https://herdr.dev) layout for reviewing GitHub pull requests. [日本語](README.ja.md)
 
 - Your pull requests and review requests, grouped by what to do next: To review, To fix, Waiting, Watching
-- The diff file by file, from a folder tree (tests and generated files grouped after the code), with syntax colors (unified or split) and the words a changed line changed marked as GitHub marks them, and GitHub's Viewed marks
+- The diff file by file, from a folder tree (tests and generated files grouped after the code), with syntax colors (unified or split) and the words a changed line changed marked as GitHub marks them, the lines hidden around a change shown 20 at a time with a press, and GitHub's Viewed marks
 - Line and multi-line comments and replies, drafted locally (a half-written one is kept when you move on) and submitted as one review, or a reply sent on its own at once; resolved threads stay folded until clicked; comments on outdated lines shown at the end of their file; copy a draft, or all of them, with its file and line
 - Go tests as a list of cases: those the pull request adds, changes (with the fields that changed) and removes, the functions it changes whose tests it leaves as they were, and every test of the repository with a search; press a case to go to its lines
 - A preview of Markdown files: press a block (heading, paragraph, list item, table, quote, code) to comment on its lines, or press a comment to jump to its lines; changed lines marked at the left (added, rewritten, deleted), with the lines before and after, changed words marked, on the mark; code fences colored by language; Mermaid diagrams drawn as SVG, enlarged with a click and dragged about
@@ -68,6 +68,20 @@ By hand: replace `mods/pr-review/` and `layouts/pr-review.json` with the new ver
 | Cmd+click a file (code view) | Open it in a second column on the right |
 | Cmd+Enter | Save the comment being written (Enter starts a new line) |
 | Cmd+C | Copy the selected text (diff, code view or Markdown preview) |
+| F7 / Shift+F7 (Alt+F5 / Alt+Shift+F5) | Next / previous change in the file |
+| F8 / Shift+F8 | Next / previous research finding, across files |
+| Alt+F9 / Alt+Shift+F9 | Next / previous comment |
+| Cmd+Shift+J / Cmd+Shift+K | Next / previous file |
+| Cmd+Shift+↓ / Cmd+Shift+↑ | Next / previous pull request |
+| Cmd+Shift+V | Mark the file Viewed |
+| Cmd+Shift+U | Split or unified |
+| Cmd+Shift+R | Research (again: show or hide it) |
+| Cmd+Shift+O | Details |
+| Cmd+Shift+S | Submit review |
+| Cmd+Shift+B | Fold the list to a rail, or open it |
+| Cmd+R | Load the pull request again |
+
+The changes, findings and comments keys are Cursor's (VS Code's) own. Buttons and tooltips show their key, and the `Keys` chip in the file's bar lists them all.
 
 ## Your own tabs and questions
 

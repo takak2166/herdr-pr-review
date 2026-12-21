@@ -13,6 +13,7 @@ import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, re
 import * as fs from "fs/promises";
 import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imageFile } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
+import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
 import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, warmGo, definitionBlock, blameLine, wordAt } from "./code.js";
@@ -1572,7 +1573,7 @@ export default class PrReview extends View {
     // A file changed on one side only (lines only added, or only removed) shows in one column whatever the setting.
     const split = this.split && !this.oneSided(file);
     if (file && !split) {
-      for (const row of file.rows) { push(row); commentsOn(row); widest = Math.max(widest, row.text.length); }
+      for (const row of file.rows) { if (row.hidden) continue; push(row); commentsOn(row); widest = Math.max(widest, row.text.length); }
     } else if (file) {
       // Each half wraps to its share of the pane: line number, mark and gaps take 64px of it, and a
       // little is kept spare, since the widths here are estimates of the font's.
@@ -1601,6 +1602,7 @@ export default class PrReview extends View {
         gone = []; come = [];
       };
       for (const row of file.rows) {
+        if (row.hidden) continue;
         if (row.kind === "-") gone.push(row);
         else if (row.kind === "+") come.push(row);
         else {
@@ -2565,7 +2567,7 @@ export default class PrReview extends View {
         return div().flex().flex_row().flex_1().min_w(0).h_full().gap(8).overflow_hidden()
           .when(changed, (e) => e.bg((left ? t.ansi1 : t.ansi2) + "18")).when(!r, (e) => e.bg(t.surface))
           .when(this.inRange(r), (e) => e.bg(t.accent + "2e"))
-          .child(plus(Boolean(r), left ? "l" : "r"))
+          .child(plus(r?.line != null, left ? "l" : "r"))
           .child(div().w(40).h(ROW_H).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
           .child(div().w(8).h(ROW_H).flex_none().text_color(left ? t.ansi1 : t.ansi2).child(changed ? r.kind : ""))
           .child(v_flex().flex_1().min_w(0).when(Boolean(r), (e) => e.cursor_text()).children(pieces.map((p, k) => h_flex().h(ROW_H).flex_none().whitespace_nowrap().overflow_hidden()
@@ -2576,7 +2578,18 @@ export default class PrReview extends View {
         .child(div().w(1).h_full().flex_none().bg(t.border))
         .child(half(row.right === row.left ? row.right : row.right, false));
     }
-    if (kind === "@") return div().w_full().px(12).h(ROW_H).flex_none().truncate().text_color(t.dim).child(row.text);
+    if (kind === "@") {
+      // A hunk's header shows the hidden lines above it on a press, the row after the last hunk those
+      // below (expand.js); before the file is read, or with nothing hidden, it is only the header.
+      const more = row.tail ? row.below : row.above ?? 0;
+      const label = !more ? null : row.tail ? L(`↓ 下の ${Math.min(more, STEP)} 行を表示（残り ${more} 行）`, `↓ Show ${Math.min(more, STEP)} more lines below (${more} left)`)
+        : L(`↑ 上の ${Math.min(more, STEP)} 行を表示（隠れている行 ${more}）`, `↑ Show ${Math.min(more, STEP)} lines above (${more} hidden)`);
+      return h_flex().w_full().px(12).h(ROW_H).flex_none().gap(12).items_center().text_color(t.dim)
+        .when(Boolean(more), (e) => e.bg(t.accent + "14").cursor_pointer().hover((s) => s.bg(t.accent + "2e")))
+        .when(Boolean(label), (e) => e.child(div().flex_none().text_color(t.accent).child(label)))
+        .child(div().flex_1().min_w(0).truncate().child(row.text))
+        .when(Boolean(this.current()?.fullError), (e) => e.id(`hunk-${i}`).tooltip(`${L("隠れている行を読めませんでした", "Could not read the hidden lines")}: ${this.current().fullError}`));
+    }
     if (kind === "outdated-head") {
       return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58).pt(12).gap(8).items_center().border_t(1).border_color(t.border).text_size(11)
         .child(div().flex_none().font_bold().text_color(t.muted).child(L(`古い行のコメント（${row.count}）`, `Comments on outdated lines (${row.count})`)))
@@ -2742,6 +2755,29 @@ export default class PrReview extends View {
     this.rebuild();
   }
 
+  // The shown file's head lines, read once, for the lines its diff leaves out (expand.js). A file that
+  // can't be read (no clone and GitHub refusing, a path not in the commit) keeps its headers as they are.
+  readFull(cx) {
+    const file = this.current(), pr = this.picked;
+    if (!file || !pr || "full" in file || !expandable(file) || checking()) return;
+    file.full = null;
+    cx.spawn(async (cx) => {
+      try { await readFull(pr, file); } catch (e) { file.full = false; file.fullError = String(e?.message ?? e); }
+      if (this.current() === file) { file.colored = false; this.rebuild(); }
+      cx.notify();
+    });
+  }
+
+  // A press on a hunk's header (or the row after the last hunk): up to STEP more of the lines it hides.
+  expandAt(row) {
+    const file = this.current();
+    const at = file?.rows.indexOf(row) ?? -1;
+    if (at < 0 || !(row.tail ? row.below : row.above)) return;
+    reveal(file, at, STEP);
+    file.colored = false;
+    this.rebuild();
+  }
+
   // A press on a row of the diff. On a line: the + at its start opens the comment box for it, anywhere
   // else the name under the pointer is marked everywhere in the file (a press off any name clears it).
   // On a comment: GitHub's opens a reply, an unsent one opens for rewriting; a folded resolved thread opens.
@@ -2754,6 +2790,7 @@ export default class PrReview extends View {
     if (row.kind === "resolved") { this.toggleResolved(row.root); return; }
     if (row.kind === "finding") { this.startFinding(row.finding); return; }
     if (row.kind === "finding-folded") { this.openFindings.add(row.finding.id); this.rebuild(); return; }
+    if (row.kind === "@") { this.expandAt(row); return; }
     const x = this.pressX;
     if (x == null) return;
     let name = null, word = null;
@@ -3235,6 +3272,7 @@ export default class PrReview extends View {
     const t = theme();
     if (this.role === "chat-head") return this.chatHead(t);
     this.openAsked(cx);
+    this.readFull(cx);
     ensurePreview(this, cx);
     ensureTests(this, cx);
     return div().id("review-root").flex().flex_row().size_full().min_h(0).bg(t.canvas).text_color(t.foreground)

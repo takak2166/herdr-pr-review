@@ -4,7 +4,7 @@
 const MAX_COLS = 1000;
 // Tabs become spaces up to the next multiple of four. The line is cut first: the pattern
 // rescans a tabless tail from every position, which never ends on a very long line.
-const untab = (line) => {
+export const untab = (line) => {
   const text = line.length > MAX_COLS ? `${line.slice(0, MAX_COLS)} …` : line;
   return text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4)) : text;
 };

@@ -24,7 +24,8 @@
     "cmd-shift-u": "pr-review.split",
     "cmd-shift-r": "pr-review.press-research",
     "cmd-shift-o": "pr-review.info",
-    "cmd-shift-s": "pr-review.send"
+    "cmd-shift-s": "pr-review.send",
+    "cmd-shift-b": "pr-review.fold-list"
   },
   "terminal": {
     "f12": "terminal",

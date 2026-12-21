@@ -265,6 +265,8 @@ const stop = (_e, cx) => cx.stop_propagation();
 // pull request an unexplained choice is a place to write the reason, on someone else's a question to ask;
 // a supplement (your own only) is a comment of your own that points reviewers at the design document.
 const findingColor = (f, t) => (f.severity === "must" ? t.ansi1 : f.severity === "should" ? t.blocked : f.severity === "nit" ? t.muted : f.kind === "mismatch" ? t.ansi1 : t.blocked);
+// The icon a severity's badge and chip carry, so it doesn't rest on color alone.
+const SEVERITY_ICON = { must: "circle-alert", should: "info", nit: "circle-dot" };
 const findingLabel = (f, mine) => [
   f.severity === "nit" ? "nits" : f.severity,
   f.kind === "mismatch" ? L("食い違い", "Mismatch") : f.kind === "supplement" ? L("補足", "Supplement") : mine ? L("説明を書く場所", "To explain") : L("説明がない", "Unexplained"),
@@ -335,7 +337,7 @@ const KEY_HELP = [
   ["next-file", "次のファイル", "Next file"], ["prev-file", "前のファイル", "Previous file"],
   ["next", "次の PR", "Next pull request"], ["prev", "前の PR", "Previous pull request"],
   ["viewed", "確認済み", "Viewed"], ["split", "左右に並べる・1 列", "Split or unified"],
-  ["press-research", "下調べ", "Research"], ["info", "情報", "Details"], ["send", "レビューを送信", "Submit review"],
+  ["press-research", "下調べ", "Research"], ["fold-list", "PR 一覧を畳む・広げる", "Fold or open the list"], ["info", "情報", "Details"], ["send", "レビューを送信", "Submit review"],
   ["refresh", "取り直す", "Refresh"], ["find", "検索", "Find"], ["code", "コード", "Code"],
   ["definition", "定義へ", "Go to definition"], ["references", "参照", "References"], ["back", "戻る", "Back"], ["forward", "進む", "Forward"],
 ];
@@ -424,6 +426,8 @@ export default class PrReview extends View {
     this.previewScroll = ScrollHandle.new();
     // The list of pull requests, scrolled to the one opened (`revealPick` asks for it once).
     this.listScroll = ScrollHandle.new();
+    // The list folded to a rail beside the pull request, for more room (kept across starts).
+    this.listFolded = load("list-folded", false);
     this.revealPick = false;
     // The tests as a list of cases (tests.js): its state per head commit, its rows and search box.
     this.tests = null;
@@ -562,6 +566,7 @@ export default class PrReview extends View {
     else if (/^model-\d+$/.test(c)) { const m = this.modelChoices()[Number(c.slice(6)) - 1]; if (m) this.setModel(m.model); }
     else if (c === "viewed" && this.current()) this.toggleViewed(this.current(), cx);
     else if (c === "split") this.setSplit(!this.split);
+    else if (c === "fold-list") { this.listFolded = !this.listFolded; save("list-folded", this.listFolded); }
     else if (c === "preview") { if (previewKind(this.current())) { togglePreview(this); this.keepUnsent(); } }
     // `preview-line-12`: in the preview, what line 12 of the file shows, as if it were pressed.
     else if (c.startsWith("preview-line-")) pickLine(this, Number(c.slice(13)));
@@ -1303,8 +1308,8 @@ export default class PrReview extends View {
       .child(this.busyLook(h_flex().h(30).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).text_size(12)
         // With two columns, the one in use is underlined in the accent color: keys act on it.
         .when(two && this.colAt === k, (el) => el.border_b(2).border_color(t.accent))
-        .child(button("code-back", L("戻る", "Back"), L("ジャンプする前の場所へ（Ctrl+-）", "Where you were before the jump (Ctrl+-)"), this.back.length > 0, (_e, cx) => { this.goBack(cx); cx.notify(); }))
-        .child(button("code-forward", L("進む", "Forward"), L("戻る前の場所へ（Ctrl+Shift+-）", "Where you were before going back (Ctrl+Shift+-)"), this.forward.length > 0, (_e, cx) => { this.goForward(cx); cx.notify(); }))
+        .child(button("code-back", L("戻る", "Back"), withKey(L("ジャンプする前の場所へ", "Where you were before the jump"), "back"), this.back.length > 0, (_e, cx) => { this.goBack(cx); cx.notify(); }))
+        .child(button("code-forward", L("進む", "Forward"), withKey(L("戻る前の場所へ", "Where you were before going back"), "forward"), this.forward.length > 0, (_e, cx) => { this.goForward(cx); cx.notify(); }))
         .child(div().flex_1().min_w(0).truncate().px(6).font_family(settings().font_family ?? "JetBrains Mono").text_color(t.foreground).child(c?.path ?? ""))
         .when(Boolean(this.mark), (el) => el.child(h_flex().flex_none().h(22).px(8).items_center().rounded(R.sm).bg(t.accent + "26").font_family(settings().font_family ?? "JetBrains Mono").text_color(t.foreground).child(this.mark)))
         .child(this.selChip(t))
@@ -1799,9 +1804,16 @@ export default class PrReview extends View {
     // 58 in and is commentWidth() wide, a reply's indent taken off its width. It sits on the heading,
     // under the row's padding (4), the border and the card's padding (4).
     const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY;
-    if (x == null || y == null || x < right - CHIP_W || x > right || y < 9 || y > 27) return false;
-    if (row.kind === "finding") this.copyFindings([row.finding], cx);
-    else this.copyDrafts([row.draft], cx);
+    if (x == null || y == null || y < 9 || y > 27) return false;
+    // The k-th chip from the right (0 the rightmost), or -1.
+    const k = [0, 1, 2].find((n) => x >= right - (n + 1) * CHIP_W - n * CHIP_GAP && x <= right - n * (CHIP_W + CHIP_GAP)) ?? -1;
+    if (row.kind !== "finding") { if (k !== 0) return false; this.copyDrafts([row.draft], cx); return true; }
+    const open = row.how == null || row.how === "nit";
+    const chip = ["copy", ...(open ? ["dismiss"] : []), "draft"][k];
+    if (chip === "copy") this.copyFindings([row.finding], cx);
+    else if (chip === "dismiss") { this.dismissFinding(row.finding.id); this.rebuild(); }
+    else if (chip === "draft") this.startFinding(row.finding);
+    else return false;
     return true;
   }
 
@@ -2381,8 +2393,19 @@ export default class PrReview extends View {
 
   // An input with its hint drawn behind it while it is empty (an input's own hint can't change
   // language once made).
+  // The list folded: a rail that opens it again, with how many wait for your review.
+  rail(t) {
+    const waiting = this.groups().find(({ g }) => g.id === "read")?.rows.length ?? 0;
+    return v_flex().w(44).flex_none().h_full().pt(8).gap(8).items_center().bg(t.chrome).border_r(1).border_color(t.border)
+      .child(div().id("list-unfold").w(28).h(28).flex_none().flex().items_center().justify_center().rounded(R.sm).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(withKey(L("PR 一覧を広げる", "Open the list"), "fold-list")).on_click((_e, cx) => { this.command("fold-list", cx); cx.notify(); })
+        .child(ico("chevron-right", 16, t.muted)))
+      .when(waiting > 0, (el) => el.child(div().id("rail-waiting").h(16).px(4).flex().items_center().rounded(R.full).bg(t.raised).text_size(11).text_color(t.muted)
+        .tooltip(L(`レビューする PR ${waiting} 件`, `${waiting} to review`)).child(String(waiting))));
+  }
+
   inputBox(id, state, hint, t) {
-    return div().id(id).relative().flex_1().min_w(0).h(26).px(8).flex().items_center().rounded(8).border(1).border_color(t.input).bg(t.background)
+    return div().id(id).relative().flex_1().min_w(0).h(26).px(8).flex().items_center().rounded(R.sm).border(1).border_color(t.input).bg(t.background)
       .on_mouse_down("left", stop)
       .when(!state.value(), (el) => el.child(div().absolute().left(9).top(5).text_size(12).text_color(t.dim).whitespace_nowrap().child(hint)))
       .child(Input.new(state).flex_1().h_full().text_size(12).text_color(t.foreground));
@@ -2400,7 +2423,7 @@ export default class PrReview extends View {
     }
     const source = this.lists[this.tab] ?? [];
     const bots = source.filter((pr) => pr.bot).length;
-    const pill = (id, label, on, onClick, tip) => div().id(id).h(24).px(8).flex_none().flex().items_center().rounded(8).text_size(12)
+    const pill = (id, label, on, onClick, tip) => div().id(id).h(24).px(8).flex_none().flex().items_center().rounded(R.sm).text_size(12)
       .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover))
       .when(Boolean(tip), (el) => el.tooltip(tip)).on_click(onClick).child(label);
     const total = this.totals[this.tab] ?? source.length;
@@ -2458,13 +2481,16 @@ export default class PrReview extends View {
           .on_click((_e, cx) => { const all = this.modelChoices(); this.setModel(all[(all.indexOf(this.pickedModel()) + 1) % all.length].model); cx.notify(); })
           .child(this.pickedModel().label)))
         .child(div().id("reload").cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip(L("GitHub から取り直す", "Load again from GitHub"))
-          .on_click((_e, cx) => this.readLists(cx)).child(this.loading ? L("更新中…", "Loading…") : L("更新", "Reload"))))
+          .on_click((_e, cx) => this.readLists(cx)).child(this.loading ? L("更新中…", "Loading…") : L("更新", "Reload")))
+        .child(div().id("list-fold").w(20).h(20).flex_none().flex().items_center().justify_center().rounded(R.sm).cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip(withKey(L("一覧を畳む", "Fold the list"), "fold-list")).on_click((_e, cx) => { this.command("fold-list", cx); cx.notify(); })
+          .child(ico("chevron-left", 14, t.muted))))
       .when(Boolean(this.listError || this.configError), (el) => el.child(div().mx(8).mb(6).px(12).py(8).flex_none().rounded(8).bg(t.blocked + "1f").border(1).border_color(t.blocked + "66").text_size(12).text_color(t.foreground).child([this.listError, this.configError].filter(Boolean).join("\n"))))
       .child(v_flex().id("pr-list").flex_1().min_h(0).px(6).pb(6).gap(2).overflow_y_scrollbar().track_scroll(this.listScroll)
         .children(groups.flatMap(({ g, rows }) => [
           h_flex().flex_none().px(6).pt(10).pb(4).gap(6).items_center().border_b(1).border_color(t.border).text_size(11)
             .child(div().font_bold().text_color(t.foreground).child(g.label()))
-            .child(div().px(5).rounded(8).bg(t.raised).text_color(t.muted).child(String(rows.length)))
+            .child(div().h(16).px(4).flex().items_center().rounded(R.full).bg(t.raised).text_color(t.muted).child(String(rows.length)))
             .child(div().min_w(0).truncate().text_color(t.dim).child(g.hint())),
           ...rows.map(row),
         ]))
@@ -2484,30 +2510,47 @@ export default class PrReview extends View {
     // A status tag: a dot (or an icon) and its word, so the state never rests on color alone.
     const chip = (label, color, icon = null) => h_flex().flex_none().px(6).h(20).gap(6).items_center().rounded(R.sm).bg(color + "26").text_size(11).text_color(t.foreground)
       .child(icon ? ico(icon, 12, color) : div().size(8).flex_none().rounded(R.full).bg(color)).child(label);
-    const button = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(8).text_size(12)
+    const button = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(R.sm).text_size(12)
       .bg(on ? t.selected : t.surface).text_color(on ? t.foreground : t.muted).border(1).border_color(t.border)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(onClick).child(label);
     // The one thing to do here, filled: submitting a review, or merging your own pull request.
-    const primary = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(8).text_size(12)
+    const primary = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(R.sm).text_size(12)
       .bg(t.solid).text_color(t.solid_foreground).border(1).border_color(on ? t.foreground : t.solid)
       .cursor_pointer().hover((s) => s.opacity(0.85)).tooltip(tip).on_click(onClick).child(label);
+    // A line between groups of buttons that do different kinds of things.
+    const sep = () => div().w(1).h(16).mx(4).flex_none().bg(t.border);
+    // What the main pane shows, one of three: the diff, the code, the tests.
+    const shows = this.view === "code" ? "code" : this.view === "tests" && this.tests?.scope !== "file" ? "tests" : "diff";
+    const leave = (cx) => { if (this.view === "code") this.toggleCode(cx); else if (this.view === "tests") { this.keepUnsent(); this.view = "diff"; } };
+    const segment = (id, label, tip, on, onClick) => div().id(id).flex_none().px(10).h(20).flex().items_center().rounded(R.sm).text_size(12)
+      .bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted).when(on, (el) => el.font_medium())
+      .when(!on, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))).tooltip(tip)
+      .on_click((_e, cx) => { if (!on) { onClick(cx); cx.notify(); } }).child(label);
+    const views = h_flex().id("b-views").flex_none().p(1).gap(1).items_center().rounded(R.sm).border(1).border_color(t.border).bg(t.surface)
+      .child(segment("b-diff", L("差分", "Diff"), L("変更を差分で見る", "See the changes as a diff"), shows === "diff", (cx) => leave(cx)))
+      .child(segment("b-code", keyed(L("コード", "Code"), "code"), withKey(L("変更後のファイルを、いま見ている行で開く（名前を選んで F12 で定義へ）", "Open the changed file at this line (pick a name and press F12 for its definition)"), "code"), shows === "code",
+        (cx) => { if (this.view === "tests") { this.keepUnsent(); this.view = "diff"; } this.toggleCode(cx); }))
+      .child(segment("b-tests", L("テスト", "Tests"), L("テストをケースの一覧で見る（この PR で増えた・変わった・消えたケースと、全体）", "See the tests as a list of cases (those this pull request adds, changes or removes, and all of them)"), shows === "tests",
+        () => { if (this.view === "code") this.view = "diff"; this.toggleTests(this.tests?.scope === "all" ? "all" : "pr"); }));
     return v_flex().flex_none().px(16).py(8).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(14).font_bold().text_color(t.foreground).child(pr.title))
         .when(this.threads.has(pr.url), (el) => el.child(button("b-slack", h_flex().gap(6).items_center().child(image("mods/pr-review/slack.svg").w(12).h(12).flex_none()).child("Slack"), `${L("Slack でこの PR のスレッドを開く", "Open this pull request's Slack thread")}\n${this.threads.get(pr.url)}`, false, () => exec("open", [this.threads.get(pr.url)]))))
-        .child(button("b-code", this.view === "code" ? L("差分に戻る", "Back to diff") : L("コード", "Code"), this.view === "code" ? L("同じ場所の差分に戻る（Cmd+Shift+C）", "Back to the diff at the same place (Cmd+Shift+C)") : L("変更後のファイルを、いま見ている行で開く（Cmd+Shift+C。名前を選んで F12 で定義へ）", "Open the changed file at this line (Cmd+Shift+C; pick a name and press F12 for its definition)"), this.view === "code", (_e, cx) => { this.toggleCode(cx); cx.notify(); }))
-        .child(button("b-tests", this.view === "tests" && this.tests?.scope !== "file" ? L("差分に戻る", "Back to diff") : L("テスト", "Tests"), L("テストをケースの一覧で見る（この PR で増えた・変わった・消えたケースと、全体）", "See the tests as a list of cases (those this pull request adds, changes or removes, and all of them)"), this.view === "tests" && this.tests?.scope !== "file", (_e, cx) => { this.toggleTests(this.tests?.scope === "all" ? "all" : "pr"); cx.notify(); }))
+        .when(this.threads.has(pr.url), (el) => el.child(sep()))
+        .child(views)
+        .child(sep())
         .child(button("b-info", keyed(L("情報", "Details"), "info"), withKey(L("本文・コミット・レビュー・チェックを見る", "Description, commits, reviews and checks"), "info"), this.side === "info", (_e, cx) => { this.side = this.side === "info" ? null : "info"; cx.notify(); }))
         .child(this.researchButton(t, button))
         .when(Boolean(this.research?.findings.length), (el) => el.child(button("b-research-copy", L("全部コピー", "Copy all"), L("下調べを全部、ファイルと行つきでコピー", "Copy every finding, with its file and line"), false, (_e, cx) => this.copyFindings(this.research.findings, cx))))
         .child(button("b-ask", L(`${agent.name} に聞く`, `Ask ${agent.name}`), this.chatTab() ? L("この PR の会話を右に開き、続けて聞く", "Open this pull request's session on the right and ask on") : L(`この PR について ${agent.name} に聞く（右に開きます。エージェントは PR 一覧の下で切り替えられます）`, `Ask ${agent.name} about this pull request (opens on the right; change the agent below the list)`), this.askOpen, (_e, cx) => { this.pressAsk(); cx.notify(); }))
+        .child(sep())
         .child((pr.mine ? button : primary)("b-send", keyed(drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), "send"), withKey(L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), "send"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
         // Your own pull request: merged from here (merge.js), and its failed CI run again.
         .when(pr.mine && failing(pr), (el) => el.child(button("b-rerun", this.rerunning === pr.url ? L("再実行中…", "Starting…") : L("CI を再実行", "Run CI again"),
           L("この commit で失敗した GitHub Actions の、失敗したジョブを再実行する", "Run the failed jobs of this commit's failed GitHub Actions again"), false, (_e, cx) => rerunCi(this, pr, cx))))
         .when(pr.mine, (el) => el.child(primary("b-merge", L("マージ", "Merge"), L("GitHub がマージできると言えば、ここからマージする（スタックは下からまとめて）", "Merge from here when GitHub says it can (a stack together, from the bottom)"),
           this.side === "merge", (_e, cx) => { this.side = this.side === "merge" ? null : "merge"; this.confirm = null; if (this.side === "merge") loadMerge(this, pr, cx); cx.notify(); })))
-        .child(div().id("open-pr").flex_none().px(8).h(24).flex().items_center().gap(6).rounded(8).text_color(t.muted).text_size(12).cursor_pointer()
+        .child(div().id("open-pr").flex_none().px(8).h(24).flex().items_center().gap(6).rounded(R.sm).text_color(t.muted).text_size(12).cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(pr.url).on_click(() => exec("open", [pr.url]))
           .child(L("GitHub で開く", "Open on GitHub")).child(svg("mods/pr-review/icons/external-link.svg").size(12).flex_none())))
       .child(h_flex().gap(8).items_center().text_size(12).text_color(t.muted)
@@ -2519,10 +2562,13 @@ export default class PrReview extends View {
         .child(div().flex_none().child(L(`${pr.files} ファイル`, `${pr.files} files`)))
         .when(pr.draft, (el) => el.child(chip("Draft", t.dim)))
         .when(Boolean(decision), (el) => el.child(chip(decision[0], t[decision[1]])))
-        .child(chip(ciText, t[ciColor], mark)))
+        .child(chip(ciText, t[ciColor], mark))
+        .when(Boolean(this.research?.findings.length), (el) => el.children(["must", "should", "nit"]
+          .map((v) => [v, this.research.findings.filter((f) => f.severity === v).length]).filter(([, n]) => n)
+          .map(([v, n]) => chip(`${v === "nit" ? "nits" : v} ${n}`, findingColor({ severity: v }, t), SEVERITY_ICON[v])))))
       // The questions to start with, and a box to ask anything (Enter sends).
       .when(this.askOpen, (el) => el.child(h_flex().gap(6).items_center().pt(2).text_size(12)
-        .children(this.prompts().map((p, i) => div().id(`ask-${i}`).flex_none().px(8).h(24).flex().items_center().rounded(8).bg(t.raised).text_color(t.foreground)
+        .children(this.prompts().map((p, i) => div().id(`ask-${i}`).flex_none().px(8).h(24).flex().items_center().rounded(R.sm).bg(t.raised).text_color(t.foreground)
           .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(p.ask).on_click((_e, cx) => this.ask(p, cx)).child(p.label)))
         .child(this.inputBox("ask-box", this.askInput, L(`${agent.name} に聞く（Enter で送る）`, `Ask ${agent.name} (Enter sends)`), t))));
   }
@@ -2538,7 +2584,7 @@ export default class PrReview extends View {
       ? L("食い違い、理由をコメントで書いておくべき場所、設計書や ADR から補足できる場所", "mismatches, places whose reason should be written down, and ones a design document or ADR explains")
       : L("食い違いと、理由が書かれていない場所", "mismatches, and choices whose reason isn't written down");
     if (this.researching.has(pr.url)) {
-      return div().id("b-research").flex_none().px(8).h(24).flex().items_center().gap(6).rounded(8).text_size(12).bg(t.surface).text_color(t.muted).border(1).border_color(t.border)
+      return div().id("b-research").flex_none().px(8).h(24).flex().items_center().gap(6).rounded(R.sm).text_size(12).bg(t.surface).text_color(t.muted).border(1).border_color(t.border)
         .tooltip(L("エージェントが PR を読んでいます（1〜数分）。ほかの PR に移っても続きます。", "The agent is reading the pull request (a minute or more). It goes on if you open another one."))
         .child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900))
         .child(L("下調べ中", "Researching"));
@@ -2618,7 +2664,7 @@ export default class PrReview extends View {
       const finds = found.get(f.path) ?? [];
       return h_flex().id(`f-${i}-${f.path}`).h(24).flex_none().pl(4 + depth * 12).pr(8).gap(6).items_center().rounded(4).text_size(12)
         .when(shown, (el) => el.bg(t.selected))
-        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${f.path}\n${this.view === "code" ? L("クリックで開く・Cmd+クリックで右の列に並べて開く", "Click to open · Cmd+click to open beside, in a right column") : L("クリックでこのファイルを開く", "Click to open this file")}`)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${f.path}\n${this.view === "code" ? L("クリックで開く・⌘クリックで右の列に並べて開く", "Click to open · ⌘-click to open beside, in a right column") : L("クリックでこのファイルを開く", "Click to open this file")}`)
         .on_click((e, cx) => {
           if (this.view === "code" && e?.modifiers?.platform) this.openSide(f.path, cx);
           else if (this.view === "code") { this.back = []; this.forward = []; this.candidates = null; this.openCode(f.path, cx); }
@@ -2633,21 +2679,21 @@ export default class PrReview extends View {
         .when(f.added, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(L("追加", "Added"))))
         .when(f.deleted, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(L("削除", "Deleted"))))
         .when(f.renamed && f.add + f.del === 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("名前の変更", "Renamed"))))
-        .when(talk > 0, (el) => el.child(div().id(`talk-${i}`).flex_none().px(4).h(15).flex().items_center().rounded(8).bg(t.raised).text_size(11).text_color(t.muted).tooltip(L(`行コメント ${talk} 件`, `${talk} line comment(s)`)).child(String(talk))))
+        .when(talk > 0, (el) => el.child(div().id(`talk-${i}`).flex_none().px(4).h(16).flex().items_center().rounded(R.full).bg(t.raised).text_size(11).text_color(t.muted).tooltip(L(`行コメント ${talk} 件`, `${talk} line comment(s)`)).child(String(talk))))
         .when(finds.length > 0, (el) => {
           // Colored by the most severe; the tip says how many of each.
           const color = findingColor(finds[0], t);
           const each = [...new Set(finds.map((x) => findingLabel(x, this.research?.mine)))].map((label) => `${label} ${finds.filter((x) => findingLabel(x, this.research?.mine) === label).length}`);
-          return el.child(h_flex().id(`find-${i}`).flex_none().px(4).h(15).gap(3).items_center().rounded(8).bg(color + "26").border(1).border_color(color + "66").text_size(11).text_color(color)
+          return el.child(h_flex().id(`find-${i}`).flex_none().px(4).h(16).gap(3).items_center().rounded(R.full).bg(color + "26").border(1).border_color(color + "66").text_size(11).text_color(color)
             .tooltip(`${L(`下調べ ${finds.length} 件（下書きにも対応不要にもしていないもの）`, `${finds.length} finding(s) not drafted or dismissed`)}\n${each.join("\n")}`)
-            .child(ico("circle-help", 10, color))
+            .child(ico(SEVERITY_ICON[finds[0].severity] ?? "circle-help", 10, color))
             .child(finds[0].severity === "must" ? `must ${finds.filter((x) => x.severity === "must").length}` : String(finds.length)));
         })
         .when(drafted.has(f.path), (el) => el.child(ico("pencil", 12, t.accent)))
         .when(f.add > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
         .when(f.del > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
     };
-    const dirRow = (d, i) => h_flex().id(`d-${i}-${d.dir}`).h(22).flex_none().pl(4 + d.depth * 12).pr(8).gap(4).items_center().rounded(4).text_size(12).text_color(t.muted)
+    const dirRow = (d, i) => h_flex().id(`d-${i}-${d.dir}`).h(24).flex_none().pl(4 + d.depth * 12).pr(8).gap(4).items_center().rounded(4).text_size(12).text_color(t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(d.dir)
       .on_click((_e, cx) => { if (this.folded.has(d.key)) this.folded.delete(d.key); else this.folded.add(d.key); cx.notify(); })
       .child(ico(this.folded.has(d.key) ? "chevron-right" : "chevron-down", 12, t.dim))
@@ -2748,10 +2794,16 @@ export default class PrReview extends View {
       // told from one on the card by where it lands (chipPressed), so it is CHIP_W wide.
       const copy = (id, label = L("コピー", "Copy")) => div().id(id).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
         .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).child(label);
+      // A finding neither drafted nor dismissed yet (a nit is folded, not done).
+      const open = (r) => r.how == null || r.how === "nit";
       if (kind === "finding") {
         const f = row.finding, color = findingColor(f, t);
-        const who = `${L("下調べ", "Research")} · ${findingLabel(f, this.research?.mine)} · ${this.research?.mine ? L("クリックでセルフコメントの下書きにする", "click to draft a comment of your own") : L("クリックでコメントの下書きにする", "click to draft a comment")}`;
-        return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: copy(`finding-copy-${i}`) });
+        const who = `${L("下調べ", "Research")} · ${findingLabel(f, this.research?.mine)}`;
+        const chips = h_flex().flex_none().gap(CHIP_GAP)
+          .child(copy(`finding-draft-${i}`, L("下書き", "Draft")))
+          .when(open(row), (el) => el.child(copy(`finding-dismiss-${i}`, L("対応不要", "Dismiss"))))
+          .child(copy(`finding-copy-${i}`));
+        return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: chips });
       }
       const mine = kind === "draft";
       const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${row.old ? `${oldLine(row.comment.line)} · ` : ""}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
@@ -2818,7 +2870,7 @@ export default class PrReview extends View {
     const button = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(22).flex().items_center().rounded(4).text_size(12)
       .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(tip).on_click(onClick).child(label);
-    return this.busyLook(h_flex().h(30).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).text_size(12)
+    return this.busyLook(h_flex().h(28).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).text_size(12)
       .child(button("file-prev", keyed(L("前", "Prev"), "prev-file"), withKey(L("前のファイル", "Previous file"), "prev-file"), false, (_e, cx) => { this.stepFile(-1); cx.notify(); }))
       .child(button("file-next", keyed(L("次", "Next"), "next-file"), withKey(L("次のファイル", "Next file"), "next-file"), false, (_e, cx) => { this.stepFile(1); cx.notify(); }))
       .child(div().flex_1().min_w(0).truncate().px(6).font_family(settings().font_family ?? "JetBrains Mono").text_color(viewed ? t.muted : t.foreground).child(f.path))
@@ -2861,7 +2913,7 @@ export default class PrReview extends View {
     const text = this.selText();
     if (!text) return div();
     return h_flex().id("sel-copy").flex_none().h(22).px(8).gap(6).items_center().rounded(R.sm).bg(t.selection).text_size(12).text_color(t.foreground)
-      .cursor_pointer().hover((s) => s.opacity(0.85)).tooltip(L("選んだ文字をコピー（Cmd+C）", "Copy the selected text (Cmd+C)"))
+      .cursor_pointer().hover((s) => s.opacity(0.85)).tooltip(L("選んだ文字をコピー（⌘C）", "Copy the selected text (⌘C)"))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { this.copySel(cx); cx.notify(); })
       .child(L(`${text.split("\n").length} 行を選択中`, `${text.split("\n").length} lines selected`)).child(div().font_medium().child(L("コピー", "Copy")));
@@ -3070,7 +3122,7 @@ export default class PrReview extends View {
       state = r.state;
       return h_flex().h(17).flex_none().whitespace_nowrap().children(r.segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).child(sg.text)));
     });
-    const foot = d?.path ? [`${d.path}:${d.line}`, L("クリックでコードを開く（Ctrl+- で戻る）", "Click to open the code (Ctrl+- comes back)"), (cx) => this.inCol(col ?? this.cols[this.colAt], () => { this.back.push(this.place()); this.forward = []; this.openCode(d.path, cx, { line: d.line, name: h.name }); })]
+    const foot = d?.path ? [`${d.path}:${d.line}`, L(`クリックでコードを開く（${keyOf("back") ?? "⌃-"} で戻る）`, `Click to open the code (${keyOf("back") ?? "⌃-"} comes back)`), (cx) => this.inCol(col ?? this.cols[this.colAt], () => { this.back.push(this.place()); this.forward = []; this.openCode(d.path, cx, { line: d.line, name: h.name }); })]
       : d?.link ? [d.link.replace(/^https:\/\//, "").replace(/@[^/#]+/, ""), L("pkg.go.dev で開く", "Open on pkg.go.dev"), () => exec("open", [d.link])] : null;
     return v_flex().id(`hover-${area}`).absolute().left(x).when(below, (e) => e.top(h.y + 16)).when(!below, (e) => e.bottom(H - h.y + 6))
       .max_w(w).max_h(room).bg(t.popover).border(1).border_color(t.border).rounded(R.md).shadow_md().overflow_hidden()
@@ -3095,7 +3147,7 @@ export default class PrReview extends View {
   // The box a line comment is written in: at the foot of the diff, so the diff stays in view.
   composer(t) {
     const c = this.compose;
-    const button = (id, label, strong, onClick) => div().id(id).flex_none().px(12).h(24).flex().items_center().rounded(8).text_size(12)
+    const button = (id, label, strong, onClick) => div().id(id).flex_none().px(12).h(24).flex().items_center().rounded(R.sm).text_size(12)
       .bg(strong ? t.solid : t.surface).text_color(strong ? t.solid_foreground : t.muted).border(1).border_color(t.border).cursor_pointer().hover((s) => s.opacity(0.85)).on_click(onClick).child(label);
     const tagOf = () => LABEL.exec(this.editor.value())?.[1] ?? null;
     return v_flex().h(186).flex_none().px(12).py(8).gap(6).border_t(1).border_color(t.accent).bg(t.surface)
@@ -3119,7 +3171,7 @@ export default class PrReview extends View {
             .child(div().size(8).flex_none().rounded(4).bg(tag.color))
             .child(tag.id);
         })))
-      .child(div().id("composer-box").flex_1().min_h(0).rounded(8).border(1).border_color(t.input).bg(t.background).overflow_hidden()
+      .child(div().id("composer-box").flex_1().min_h(0).rounded(R.sm).border(1).border_color(t.input).bg(t.background).overflow_hidden()
         .on_mouse_down("left", stop).child(Editor.new(this.editor).size_full()))
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(c.edit
@@ -3239,7 +3291,7 @@ export default class PrReview extends View {
     const pr = this.picked;
     const drafts = this.draftsOf();
     const lost = drafts.filter((d) => !this.anchored(d)).length;
-    const button = (id, label, event, color) => div().id(id).flex_1().h(30).flex().items_center().justify_center().rounded(8).text_size(12)
+    const button = (id, label, event, color) => div().id(id).flex_1().h(30).flex().items_center().justify_center().rounded(R.sm).text_size(12)
       .bg(this.confirm === event ? color : t.surface).text_color(this.confirm === event ? t.background : t.foreground).border(1).border_color(color)
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => this.send(event, cx))
       .child(this.sending && this.confirm === event ? L("送信中…", "Sending…") : this.confirm === event ? L("もう一度押すと GitHub に送ります", "Press again to send to GitHub") : label);
@@ -3261,12 +3313,12 @@ export default class PrReview extends View {
           .child(div().id(`sdx-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを消す", "Delete this draft")).on_click((_e, cx) => { this.dropDraft(i); cx.notify(); }).child(ico("x", 12, t.dim))))))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(L("レビューの本文（Approve だけなら空でもかまいません）", "Summary (may be empty to only approve)")))
-      .child(div().id("review-body").flex_1().min_h(80).rounded(8).border(1).border_color(t.input).bg(t.background).overflow_hidden()
+      .child(div().id("review-body").flex_1().min_h(80).rounded(R.sm).border(1).border_color(t.input).bg(t.background).overflow_hidden()
         .on_mouse_down("left", stop).child(Editor.new(this.reviewBody).size_full()))
       .when(Boolean(this.sendError), (el) => el.child(div().flex_none().px(8).py(6).rounded(8).bg(t.blocked + "1f").text_color(t.foreground).child(this.sendError)))
       .child(h_flex().flex_none().gap(8)
         .child(button("send-comment", L("コメントとして送る", "Comment"), "COMMENT", t.accent))
-        .child(button("send-approve", L("Approve する", "Approve"), "APPROVE", t.ansi2)))
+        .child(button("send-approve", "Approve", "APPROVE", t.ansi2)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(L("送ったレビューは相手に通知され、取り消せません。", "A submitted review notifies people and can't be taken back.")));
   }
 
@@ -3377,7 +3429,7 @@ export default class PrReview extends View {
     const tabs = spaces().flatMap((sp) => sp.tabs.map((x) => ({ ...x, shown: sp.active && x.active }))).filter((x) => isChatTab(x.name) || x.shown);
     return h_flex().size_full().pl(6).pr(8).gap(4).items_center().bg(t.surface).border_b(1).border_color(t.border).text_size(12)
       .child(h_flex().id("chat-tabs").flex_1().min_w(0).h_full().gap(4).items_center().overflow_x_scrollbar()
-        .children(tabs.map((x) => h_flex().id(`ct-${x.id}`).h(24).px(8).gap(6).flex_none().items_center().rounded(8)
+        .children(tabs.map((x) => h_flex().id(`ct-${x.id}`).h(24).px(8).gap(6).flex_none().items_center().rounded(R.sm)
           .bg(x.shown ? t.selected : t.surface).text_color(x.shown ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click(() => run("tab.select", { id: x.id }))
           .child(div().size(7).flex_none().rounded(4).when(Boolean(x.status), (el) => el.bg(t[x.status] ?? t.dim)).when(!x.status, (el) => el.border(1.5).border_color(t.dim)))
@@ -3434,8 +3486,8 @@ export default class PrReview extends View {
         save("widths", this.widths);
         cx.notify();
       })
-      .child(this.list(t))
-      .child(this.grip(t, "list", 1))
+      .child(this.listFolded ? this.rail(t) : this.list(t))
+      .when(!this.listFolded, (el) => el.child(this.grip(t, "list", 1)))
       .child(this.center(t));
   }
 }

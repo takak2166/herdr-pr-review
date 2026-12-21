@@ -3,6 +3,23 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## v0.13.0 — 2026-12-21
+
+- The lines a diff hides around a change are shown with a press, 20 at a time as on GitHub: the
+  hunk header reads `Show N lines above`, and a row after the last hunk shows the lines below. A gap
+  of one line is shown at once.
+- Keys as Cursor (VS Code) has them: F7 / Shift+F7 and Alt+F5 move through the changes, F8 / Shift+F8
+  through research findings across files, Alt+F9 / Alt+Shift+F9 through comments. Cmd+Shift keys move
+  through files (J / K) and pull requests (↓ / ↑), mark Viewed (V), switch split (U), research (R),
+  open details (O), submit (S) and fold the list (B); Cmd+R loads again. Buttons and tooltips show
+  their key, read from `keys.json`.
+- A cleaner screen: one filled button (`Submit review`, or `Merge` on your own pull request),
+  `Diff | Code | Tests` as one segmented control, header buttons in groups, smaller corners on
+  buttons and inputs, readable line numbers and Viewed checkboxes, and finding colors by severity
+  with an icon each. Finding cards have `Draft` and `Dismiss`; the header counts findings by severity.
+- The list folds to a rail for more room (Cmd+Shift+B), and scrolls to the pull request picked.
+- Next and previous pull request follow the list's order on screen.
+
 ## v0.12.0 — 2026-12-18
 
 - A changed line marks the words that changed, as GitHub does: a removed line and the added line

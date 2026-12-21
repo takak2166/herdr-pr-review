@@ -9,7 +9,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
-import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents } from "herdr";
+import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys } from "herdr";
 import * as fs from "fs/promises";
 import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imageFile } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
@@ -294,6 +294,42 @@ const decisionOf = (pr) => ({
 const COL_FIELDS = ["code", "codeAt", "codeBusy", "codeWait", "codeNote", "codeScroll", "codePlain", "codeH", "mark", "markAt", "markWord",
   "candidates", "back", "forward", "findOpen", "findInput", "findHits", "findAt", "findKey"];
 
+// The keys keys.json gives one of this mod's commands, written as macOS menus write them ("⌥⌘V",
+// "⇧F7"): those of the shown layout's section, else of any section. Empty when no key does it.
+function keysOf(command) {
+  const all = keys().filter((k) => k.action === `pr-review.${command}`);
+  const here = all.filter((k) => k.section === `layout:${shared("layout")}`);
+  return (here.length ? here : all).map((k) => keyLabel(k.keys));
+}
+const keyOf = (command) => keysOf(command)[0] ?? null;
+// A tooltip with the key that does the same, when there is one.
+const withKey = (tip, command) => { const k = keyOf(command); return k ? `${tip}（${k}）` : tip; };
+const KEY_NAMES = { pagedown: "PageDown", pageup: "PageUp", enter: "Enter", escape: "Esc", left: "←", right: "→", up: "↑", down: "↓", space: "Space", tab: "Tab", backspace: "⌫" };
+function keyLabel(text) {
+  const m = /^((?:(?:ctrl|alt|shift|cmd)-)*)(.+)$/.exec(text.split(" ")[0]);
+  if (!m) return text;
+  const held = new Set(m[1].split("-").filter(Boolean));
+  const key = KEY_NAMES[m[2]] ?? (/^f\d+$/.test(m[2]) ? m[2].toUpperCase() : m[2].length === 1 ? m[2].toUpperCase() : m[2]);
+  return [["ctrl", "⌃"], ["alt", "⌥"], ["shift", "⇧"], ["cmd", "⌘"]].filter(([k]) => held.has(k)).map(([, v]) => v).join("") + key;
+}
+// A button's label followed by the key that does the same, dimmed (only the label when no key does).
+const keyedLabel = (t) => (label, command) => {
+  const k = keyOf(command);
+  return k ? h_flex().gap(6).items_center().child(label).child(div().text_size(11).text_color(t.dim).child(k)) : label;
+};
+// What the review screen's keys do, in the order the key list shows them.
+const KEY_HELP = [
+  ["next-change", "次の変更", "Next change"], ["prev-change", "前の変更", "Previous change"],
+  ["next-finding", "次の下調べ", "Next finding"], ["prev-finding", "前の下調べ", "Previous finding"],
+  ["next-comment", "次のコメント", "Next comment"], ["prev-comment", "前のコメント", "Previous comment"],
+  ["next-file", "次のファイル", "Next file"], ["prev-file", "前のファイル", "Previous file"],
+  ["next", "次の PR", "Next pull request"], ["prev", "前の PR", "Previous pull request"],
+  ["viewed", "確認済み", "Viewed"], ["split", "左右に並べる・1 列", "Split or unified"],
+  ["press-research", "下調べ", "Research"], ["info", "情報", "Details"], ["send", "レビューを送信", "Submit review"],
+  ["refresh", "取り直す", "Refresh"], ["find", "検索", "Find"], ["code", "コード", "Code"],
+  ["definition", "定義へ", "Go to definition"], ["references", "参照", "References"], ["back", "戻る", "Back"], ["forward", "進む", "Forward"],
+];
+
 export default class PrReview extends View {
   init(_props, cx) {
     this.cols = [this.newCol()];
@@ -493,13 +529,16 @@ export default class PrReview extends View {
       // `open-<number>`: the loaded pull request of that number.
       const pr = [...this.all.values()].find((x) => String(x.number) === c.slice(5));
       if (pr) this.pick(pr, cx);
-    } else if (c === "next-comment") {
-      // The next inline comment below the last one jumped to.
-      const from = (this.jumped ?? -1) + 1;
-      let at = this.rows.findIndex((r, i) => i >= from && (r.kind === "thread" || r.kind === "draft"));
-      if (at < 0) at = this.rows.findIndex((r) => r.kind === "thread" || r.kind === "draft");
+    } else if (c === "next-comment" || c === "prev-comment") {
+      // The next (or previous) inline comment from the last one jumped to, round to the other end.
+      const at = this.stepRow((r) => r.kind === "thread" || r.kind === "draft", c === "next-comment" ? 1 : -1, this.jumped ?? -1);
       if (at >= 0) { this.jumped = at; this.scrollDiff(at); }
     }
+    // As in VS Code: F7 the next change, F8 the next problem (here, what the research found).
+    else if ((c === "next-change" || c === "prev-change") && this.view === "diff") this.stepChange(c === "next-change" ? 1 : -1);
+    else if ((c === "next-finding" || c === "prev-finding") && this.view === "diff") this.stepFinding(c === "next-finding" ? 1 : -1);
+    // `press-research`: what pressing the research button does (Shift+press: `research`).
+    else if (c === "press-research" && this.picked) this.pressResearch(false, cx);
     else if (c.startsWith("tab-")) this.setTab(c.slice(4));
     else if (/^lang-(ja|en|auto)$/.test(c)) this.setLanguage(c.slice(5), cx);
     else if (c === "config") this.readConfig(cx);
@@ -1386,6 +1425,63 @@ export default class PrReview extends View {
     this.diffAt = null;
     this.rebuild();
     this.scrollDiff(0);
+  }
+
+  // The first row after (by 1) or before (by -1) row `from` that passes `test`, round to the other
+  // end when there is none that way. -1 when no row passes.
+  stepRow(test, by, from) {
+    const n = this.rows.length;
+    for (let k = 1; k <= n; k++) {
+      const i = (((from + by * k) % n) + n) % n;
+      if (test(this.rows[i], i)) return i;
+    }
+    return -1;
+  }
+
+  // Where the keys step from: the row last stepped to while it is still in view, else the top of the view.
+  stepFrom(by) {
+    const tops = this.tops ?? [0], y = this.diffScroll.offset().y, h = this.diffScroll.viewport_size().height;
+    const at = this.diffAt;
+    if (at != null && tops[at] >= y && tops[at] < y + h) return at;
+    const top = this.rowAt(0)?.i ?? 0;
+    return by > 0 ? top - 1 : top;
+  }
+
+  // The next (or previous) run of changed lines in the shown file: as VS Code's F7.
+  stepChange(by) {
+    const code = (r) => ["+", "-", " ", "@", "pair"].includes(r?.kind);
+    const changed = (r) => r.kind === "+" || r.kind === "-" || (r.kind === "pair" && r.left !== r.right);
+    // A run starts at a changed line whose code line above (comments between don't count) is not changed.
+    const starts = new Set();
+    let before = null;
+    this.rows.forEach((r, i) => { if (!code(r)) return; if (changed(r) && !(before && changed(before))) starts.add(i); before = r; });
+    const at = this.stepRow((_r, i) => starts.has(i), by, this.stepFrom(by));
+    if (at >= 0) { this.diffAt = at; this.scrollDiff(at); }
+  }
+
+  // The next (or previous) finding of the research, file by file in the list's order, then line by
+  // line: as VS Code's F8 goes through problems. Shows the findings when they are hidden.
+  stepFinding(by) {
+    const order = new Map(this.files.map((f, i) => [f.path, i]));
+    const found = (this.research?.findings ?? []).filter((f) => order.has(f.path))
+      .sort((a, b) => order.get(a.path) - order.get(b.path) || a.line - b.line);
+    if (!found.length) return;
+    const k = found.findIndex((f) => f.id === this.lastFinding);
+    const f = found[k < 0 ? (by > 0 ? 0 : found.length - 1) : (k + by + found.length) % found.length];
+    this.lastFinding = f.id;
+    this.openFindings.add(f.id);
+    if (!this.showResearch) { this.showResearch = true; save("show-research", true); }
+    if (f.path !== this.current()?.path) this.selectFile(f.path); else this.rebuild();
+    const at = this.rows.findIndex((r) => r.finding?.id === f.id);
+    if (at >= 0) { this.diffAt = at; this.scrollDiff(at); }
+  }
+
+  // The research button: research the pull request when there is nothing yet (or `again`), else show
+  // or hide what was found in the diff.
+  pressResearch(again, cx) {
+    if (this.researching.has(this.picked?.url)) return;
+    if (!this.research || again) this.startResearch(cx);
+    else { this.showResearch = !this.showResearch; save("show-research", this.showResearch); this.rebuild(); }
   }
 
   // The file `by` places after (or before) the shown one, in the order the list has them.
@@ -2362,6 +2458,7 @@ export default class PrReview extends View {
     const [mark, ciText, ciColor] = ciOf(pr);
     const decision = decisionOf(pr);
     const agent = this.agentOf();
+    const keyed = keyedLabel(t);
     // A status tag: a dot (or an icon) and its word, so the state never rests on color alone.
     const chip = (label, color, icon = null) => h_flex().flex_none().px(6).h(20).gap(6).items_center().rounded(R.sm).bg(color + "26").text_size(11).text_color(t.foreground)
       .child(icon ? ico(icon, 12, color) : div().size(8).flex_none().rounded(R.full).bg(color)).child(label);
@@ -2374,11 +2471,11 @@ export default class PrReview extends View {
         .when(this.threads.has(pr.url), (el) => el.child(button("b-slack", h_flex().gap(6).items_center().child(image("mods/pr-review/slack.svg").w(12).h(12).flex_none()).child("Slack"), `${L("Slack でこの PR のスレッドを開く", "Open this pull request's Slack thread")}\n${this.threads.get(pr.url)}`, false, () => exec("open", [this.threads.get(pr.url)]))))
         .child(button("b-code", this.view === "code" ? L("差分に戻る", "Back to diff") : L("コード", "Code"), this.view === "code" ? L("同じ場所の差分に戻る（Cmd+Shift+C）", "Back to the diff at the same place (Cmd+Shift+C)") : L("変更後のファイルを、いま見ている行で開く（Cmd+Shift+C。名前を選んで F12 で定義へ）", "Open the changed file at this line (Cmd+Shift+C; pick a name and press F12 for its definition)"), this.view === "code", (_e, cx) => { this.toggleCode(cx); cx.notify(); }))
         .child(button("b-tests", this.view === "tests" && this.tests?.scope !== "file" ? L("差分に戻る", "Back to diff") : L("テスト", "Tests"), L("テストをケースの一覧で見る（この PR で増えた・変わった・消えたケースと、全体）", "See the tests as a list of cases (those this pull request adds, changes or removes, and all of them)"), this.view === "tests" && this.tests?.scope !== "file", (_e, cx) => { this.toggleTests(this.tests?.scope === "all" ? "all" : "pr"); cx.notify(); }))
-        .child(button("b-info", L("情報", "Details"), L("本文・コミット・レビュー・チェックを見る", "Description, commits, reviews and checks"), this.side === "info", (_e, cx) => { this.side = this.side === "info" ? null : "info"; cx.notify(); }))
+        .child(button("b-info", keyed(L("情報", "Details"), "info"), withKey(L("本文・コミット・レビュー・チェックを見る", "Description, commits, reviews and checks"), "info"), this.side === "info", (_e, cx) => { this.side = this.side === "info" ? null : "info"; cx.notify(); }))
         .child(this.researchButton(t, button))
         .when(Boolean(this.research?.findings.length), (el) => el.child(button("b-research-copy", L("全部コピー", "Copy all"), L("下調べを全部、ファイルと行つきでコピー", "Copy every finding, with its file and line"), false, (_e, cx) => this.copyFindings(this.research.findings, cx))))
         .child(button("b-ask", L(`${agent.name} に聞く`, `Ask ${agent.name}`), this.chatTab() ? L("この PR の会話を右に開き、続けて聞く", "Open this pull request's session on the right and ask on") : L(`この PR について ${agent.name} に聞く（右に開きます。エージェントは PR 一覧の下で切り替えられます）`, `Ask ${agent.name} about this pull request (opens on the right; change the agent below the list)`), this.askOpen, (_e, cx) => { this.pressAsk(); cx.notify(); }))
-        .child(button("b-send", drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
+        .child(button("b-send", keyed(drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), "send"), withKey(L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), "send"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
         // Your own pull request: merged from here (merge.js), and its failed CI run again.
         .when(pr.mine && failing(pr), (el) => el.child(button("b-rerun", this.rerunning === pr.url ? L("再実行中…", "Starting…") : L("CI を再実行", "Run CI again"),
           L("この commit で失敗した GitHub Actions の、失敗したジョブを再実行する", "Run the failed jobs of this commit's failed GitHub Actions again"), false, (_e, cx) => rerunCi(this, pr, cx))))
@@ -2407,6 +2504,7 @@ export default class PrReview extends View {
   // After: how many findings are handled, and a press shows or hides them in the diff
   // (Shift+press asks again, as `pr-review.research` does).
   researchButton(t, button) {
+    const keyed = keyedLabel(t);
     const pr = this.picked;
     const r = this.research;
     const what = pr.mine
@@ -2423,8 +2521,8 @@ export default class PrReview extends View {
       const how = AGENTS[this.agent]
         ? `${L("モデル", "Model")}: ${set.model ?? L(`${agent.name} の設定のまま`, `${agent.name}'s own`)}${set.effort ? `（effort ${set.effort}）` : ""}`
         : L(`${agent.name} では下調べできません。PR 一覧の下で ${Object.values(AGENTS).map((x) => x.name).join("・")} に切り替えてください。`, `${agent.name} can't research: pick ${Object.values(AGENTS).map((x) => x.name).join(", ")} below the list.`);
-      return button("b-research", L("下調べ", "Research"), `${L(`${agent.name} に PR を読ませて、${what}を差分に挙げる。挙がったものはクリックで行コメントの下書きにできます。`, `Have ${agent.name} read the pull request and point out ${what} in the diff. Click one to make it a line-comment draft.`)}\n${how}${this.researchError ? `\n\n${this.researchError}` : ""}`,
-        false, (_e, cx) => { this.startResearch(cx); cx.notify(); });
+      return button("b-research", keyed(L("下調べ", "Research"), "press-research"), `${withKey(L(`${agent.name} に PR を読ませて、${what}を差分に挙げる。挙がったものはクリックで行コメントの下書きにできます。`, `Have ${agent.name} read the pull request and point out ${what} in the diff. Click one to make it a line-comment draft.`), "press-research")}\n${how}${this.researchError ? `\n\n${this.researchError}` : ""}`,
+        false, (_e, cx) => { this.pressResearch(false, cx); cx.notify(); });
     }
     const handled = this.findingsDone(), done = Object.keys(handled).length;
     // The musts not yet drafted or dismissed, put first on the button; how many of each, in the tip.
@@ -2436,13 +2534,13 @@ export default class PrReview extends View {
       [AGENTS[r.agent ?? "claude"]?.name ?? r.agent, r.models?.length ? `${L("モデル", "Model")}: ${r.models.join(", ")}` : null, r.effort ? `effort ${r.effort}` : null].filter(Boolean).join(" · "),
       r.docs?.length ? L(`PR からリンクされた文書: ${r.docs.filter((d) => d.read).length} 件を読みました${r.docs.some((d) => !d.read) ? `（読めなかったもの ${r.docs.filter((d) => !d.read).length} 件）` : ""}`, `Linked documents: ${r.docs.filter((d) => d.read).length} read${r.docs.some((d) => !d.read) ? ` (${r.docs.filter((d) => !d.read).length} could not be read)` : ""}`) : null,
       r.dropped ? L(`差分にない行を指した ${r.dropped} 件は除きました。`, `${r.dropped} pointing at lines outside the diff were left out.`) : null,
-      this.showResearch ? L("クリックで差分から隠す", "Click to hide them in the diff") : L("クリックで差分に出す", "Click to show them in the diff"),
+      withKey(this.showResearch ? L("クリックで差分から隠す", "Click to hide them in the diff") : L("クリックで差分に出す", "Click to show them in the diff"), "press-research"),
+      keysOf("next-finding").length ? L(`${keysOf("next-finding").join(" / ")} で次、${keysOf("prev-finding").join(" / ")} で前の指摘へ`, `${keysOf("next-finding").join(" / ")}: next finding, ${keysOf("prev-finding").join(" / ")}: previous`) : null,
       L("Shift+クリックで調べ直す", "Shift+click to research again"),
       this.researchError,
     ].filter(Boolean).join("\n");
-    return button("b-research", `${L("下調べ", "Research")}${mustLeft ? ` must ${mustLeft} ·` : ""} ${done}/${r.findings.length}`, tip, this.showResearch, (e, cx) => {
-      if (e?.modifiers?.shift) this.startResearch(cx);
-      else { this.showResearch = !this.showResearch; save("show-research", this.showResearch); this.rebuild(); }
+    return button("b-research", keyed(`${L("下調べ", "Research")}${mustLeft ? ` must ${mustLeft} ·` : ""} ${done}/${r.findings.length}`, "press-research"), tip, this.showResearch, (e, cx) => {
+      this.pressResearch(Boolean(e?.modifiers?.shift), cx);
       cx.notify();
     });
   }
@@ -2685,14 +2783,15 @@ export default class PrReview extends View {
 
   // The bar over the diff: the shown file, and what can be done with it.
   fileBar(t) {
+    const keyed = keyedLabel(t);
     const f = this.current();
     const viewed = this.isViewed(f);
     const button = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(22).flex().items_center().rounded(4).text_size(12)
       .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(tip).on_click(onClick).child(label);
     return this.busyLook(h_flex().h(30).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).text_size(12)
-      .child(button("file-prev", L("前", "Prev"), L("前のファイル", "Previous file"), false, (_e, cx) => { this.stepFile(-1); cx.notify(); }))
-      .child(button("file-next", L("次", "Next"), L("次のファイル", "Next file"), false, (_e, cx) => { this.stepFile(1); cx.notify(); }))
+      .child(button("file-prev", keyed(L("前", "Prev"), "prev-file"), withKey(L("前のファイル", "Previous file"), "prev-file"), false, (_e, cx) => { this.stepFile(-1); cx.notify(); }))
+      .child(button("file-next", keyed(L("次", "Next"), "next-file"), withKey(L("次のファイル", "Next file"), "next-file"), false, (_e, cx) => { this.stepFile(1); cx.notify(); }))
       .child(div().flex_1().min_w(0).truncate().px(6).font_family(settings().font_family ?? "JetBrains Mono").text_color(viewed ? t.muted : t.foreground).child(f.path))
       .when(f.added, (el) => el.child(div().flex_none().px(6).rounded(4).bg(t.ansi2 + "26").text_size(11).text_color(t.ansi2).child(L("追加", "Added"))))
       .when(f.deleted, (el) => el.child(div().flex_none().px(6).rounded(4).bg(t.ansi1 + "26").text_size(11).text_color(t.ansi1).child(L("削除", "Deleted"))))
@@ -2716,12 +2815,17 @@ export default class PrReview extends View {
         .tooltip(L(`${f.added ? "追加されたファイル" : f.deleted ? "削除されたファイル" : f.del === 0 ? "追加だけの変更" : "削除だけの変更"}は片側しかないので、1 列で表示します。`, `${f.added ? "An added file" : f.deleted ? "A deleted file" : f.del === 0 ? "A change with only additions" : "A change with only deletions"} has one side, so it is shown unified.`)).child(L("1 列で表示", "Unified"))))
       .when(Boolean(previewKind(f)), (el) => el.child(button("file-preview", this.view === "preview" ? L("差分に戻る", "Back to diff") : L("プレビュー", "Preview"), L("Markdown を表示して、表示の上でコメントする", "Show the Markdown and comment on what it shows"), this.view === "preview", (_e, cx) => { togglePreview(this); this.keepUnsent(); cx.notify(); })))
       .when(isGoTest(f.path), (el) => el.child(button("file-tests", this.view === "tests" ? L("差分に戻る", "Back to diff") : L("ケース一覧", "Cases"), L("このテストファイルを、ケースの一覧で見る（変わったケースに印）", "See this test file as a list of its cases (changed ones marked)"), this.view === "tests", (_e, cx) => { this.toggleTests("file"); cx.notify(); })))
-      .when(this.view !== "preview" && this.view !== "tests" && !this.oneSided(f), (el) => el.child(button("file-split", this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
+      .when(this.view !== "preview" && this.view !== "tests" && !this.oneSided(f), (el) => el.child(button("file-split", keyed(this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), "split"), withKey(L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), "split"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
       .child(h_flex().id("file-viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
-        .tooltip(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにして、次のファイルへ（GitHub の Viewed）", "Mark as viewed and go to the next file (GitHub's Viewed)"))
+        .tooltip(withKey(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにして、次のファイルへ（GitHub の Viewed）", "Mark as viewed and go to the next file (GitHub's Viewed)"), "viewed"))
         .on_click((_e, cx) => { this.toggleViewed(f, cx); cx.notify(); })
         .child(div().size(11).rounded(4).border(1).border_color(viewed ? t.ansi2 : t.input).when(viewed, (el) => el.bg(t.ansi2)))
-        .child(div().text_color(viewed ? t.ansi2 : t.muted).child(L("確認済み", "Viewed")))), t);
+        .child(div().text_color(viewed ? t.ansi2 : t.muted).child(L("確認済み", "Viewed")))
+        .when(Boolean(keyOf("viewed")), (el) => el.child(div().text_size(11).text_color(t.dim).child(keyOf("viewed")))))
+      // Every key of the review screen, as keys.json has them now.
+      .when(KEY_HELP.some(([c]) => keyOf(c)), (el) => el.child(div().id("file-keys").flex_none().h(22).px(6).flex().items_center().rounded(4).text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(KEY_HELP.filter(([c]) => keyOf(c)).map(([c, ja, en]) => `${keysOf(c).join(" / ")}　${L(ja, en)}`).join("\n"))
+        .child(L("キー", "Keys")))), t);
   }
 
   // While text is selected: how much, and a button that copies it (as Cmd+C does).

@@ -6,13 +6,39 @@
     "ctrl-shift--": "pr-review.forward",
     "ctrl-f": "pr-review.find",
     "cmd-shift-c": "pr-review.code",
-    "cmd-f": "pr-review.find"
+    "cmd-f": "pr-review.find",
+    "f7": "pr-review.next-change",
+    "shift-f7": "pr-review.prev-change",
+    "alt-f5": "pr-review.next-change",
+    "alt-shift-f5": "pr-review.prev-change",
+    "f8": "pr-review.next-finding",
+    "shift-f8": "pr-review.prev-finding",
+    "alt-f9": "pr-review.next-comment",
+    "alt-shift-f9": "pr-review.prev-comment",
+    "cmd-r": "pr-review.refresh",
+    "cmd-shift-j": "pr-review.next-file",
+    "cmd-shift-k": "pr-review.prev-file",
+    "cmd-shift-down": "pr-review.next",
+    "cmd-shift-up": "pr-review.prev",
+    "cmd-shift-v": "pr-review.viewed",
+    "cmd-shift-u": "pr-review.split",
+    "cmd-shift-r": "pr-review.press-research",
+    "cmd-shift-o": "pr-review.info",
+    "cmd-shift-s": "pr-review.send"
   },
   "terminal": {
     "f12": "terminal",
     "shift-f12": "terminal",
     "ctrl--": "terminal",
     "ctrl-shift--": "terminal",
-    "ctrl-f": "terminal"
+    "ctrl-f": "terminal",
+    "f7": "terminal",
+    "shift-f7": "terminal",
+    "alt-f5": "terminal",
+    "alt-shift-f5": "terminal",
+    "f8": "terminal",
+    "shift-f8": "terminal",
+    "alt-f9": "terminal",
+    "alt-shift-f9": "terminal"
   }
 }

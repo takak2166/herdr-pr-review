@@ -264,7 +264,7 @@ const stop = (_e, cx) => cx.stop_propagation();
 // researched before there were severities), and its name: the severity, then the kind. On your own
 // pull request an unexplained choice is a place to write the reason, on someone else's a question to ask;
 // a supplement (your own only) is a comment of your own that points reviewers at the design document.
-const findingColor = (f, t) => (f.severity === "must" ? t.blocked : f.severity === "should" ? t.ansi4 : f.severity === "nit" ? t.muted : f.kind === "mismatch" ? t.blocked : t.ansi4);
+const findingColor = (f, t) => (f.severity === "must" ? t.ansi1 : f.severity === "should" ? t.blocked : f.severity === "nit" ? t.muted : f.kind === "mismatch" ? t.ansi1 : t.blocked);
 const findingLabel = (f, mine) => [
   f.severity === "nit" ? "nits" : f.severity,
   f.kind === "mismatch" ? L("食い違い", "Mismatch") : f.kind === "supplement" ? L("補足", "Supplement") : mine ? L("説明を書く場所", "To explain") : L("説明がない", "Unexplained"),
@@ -312,11 +312,21 @@ function keyLabel(text) {
   const key = KEY_NAMES[m[2]] ?? (/^f\d+$/.test(m[2]) ? m[2].toUpperCase() : m[2].length === 1 ? m[2].toUpperCase() : m[2]);
   return [["ctrl", "⌃"], ["alt", "⌥"], ["shift", "⇧"], ["cmd", "⌘"]].filter(([k]) => held.has(k)).map(([, v]) => v).join("") + key;
 }
+// GitHub's Viewed mark: a box whose border reads on the background, filled and checked when on.
+const checkBox = (on, t) => div().size(14).flex_none().flex().items_center().justify_center().rounded(4).border(1)
+  .border_color(on ? t.ansi2 : t.muted).when(on, (el) => el.bg(t.ansi2).child(ico("check", 11, t.background)));
 // A button's label followed by the key that does the same, dimmed (only the label when no key does).
 const keyedLabel = (t) => (label, command) => {
   const k = keyOf(command);
-  return k ? h_flex().gap(6).items_center().child(label).child(div().text_size(11).text_color(t.dim).child(k)) : label;
+  return k ? h_flex().gap(6).items_center().child(label).child(div().text_size(11).opacity(0.7).child(k)) : label;
 };
+// What the mouse does in the diff, after the keys in their list.
+const MOUSE_HELP = [
+  ["名前をクリック　その名前をハイライト", "Click a name: highlight it"],
+  ["ドラッグ　文字を選ぶ", "Drag: select text"],
+  ["行の + 　その行にコメント（ドラッグで複数行）", "+ on a line: comment on it (drag for several lines)"],
+  ["hunk の見出しをクリック　隠れている行を表示", "Click a hunk header: show hidden lines"],
+];
 // What the review screen's keys do, in the order the key list shows them.
 const KEY_HELP = [
   ["next-change", "次の変更", "Next change"], ["prev-change", "前の変更", "Previous change"],
@@ -412,6 +422,9 @@ export default class PrReview extends View {
     this.diffScroll = VirtualListScrollHandle.new();
     // Where the Markdown preview is scrolled (preview.js): its blocks are the area's children.
     this.previewScroll = ScrollHandle.new();
+    // The list of pull requests, scrolled to the one opened (`revealPick` asks for it once).
+    this.listScroll = ScrollHandle.new();
+    this.revealPick = false;
     // The tests as a list of cases (tests.js): its state per head commit, its rows and search box.
     this.tests = null;
     this.testsRows = null;
@@ -515,7 +528,8 @@ export default class PrReview extends View {
       const at = this.code.rows.findIndex((r) => re.test(r.text));
       if (at >= 0) { this.mark = name; this.codeAt = at; this.scrollCode(at, "center", cx); }
     } else if (c === "next" || c === "prev") {
-      const prs = this.shown();
+      // In the order the list draws them: group by group, a stack under its base.
+      const prs = this.groups().flatMap(({ rows }) => rows.map((r) => r.pr));
       const to = prs[prs.findIndex((pr) => pr.url === this.picked?.url) + (c === "next" ? 1 : -1)];
       if (to) this.pick(to, cx);
     } else if (c === "info" || c === "send") this.side = this.side === c ? null : c;
@@ -845,6 +859,7 @@ export default class PrReview extends View {
     this.cols = [this.newCol()];
     this.colAt = 0;
     this.picked = pr;
+    this.revealPick = true;
     this.view = "diff";
     this.diffAt = null;
     this.mark = null;
@@ -2376,6 +2391,13 @@ export default class PrReview extends View {
   list(t) {
     const prs = this.shown();
     const groups = this.groups();
+    if (this.revealPick) {
+      // Each group is a heading, then its rows: the opened one's place among the list's children.
+      let at = 0, found = -1;
+      for (const { rows } of groups) { const k = rows.findIndex((r) => r.pr.url === this.picked?.url); if (k >= 0) { found = at + 1 + k; break; } at += 1 + rows.length; }
+      if (found >= 0) this.listScroll.scroll_to_item(found);
+      this.revealPick = false;
+    }
     const source = this.lists[this.tab] ?? [];
     const bots = source.filter((pr) => pr.bot).length;
     const pill = (id, label, on, onClick, tip) => div().id(id).h(24).px(8).flex_none().flex().items_center().rounded(8).text_size(12)
@@ -2438,7 +2460,7 @@ export default class PrReview extends View {
         .child(div().id("reload").cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip(L("GitHub から取り直す", "Load again from GitHub"))
           .on_click((_e, cx) => this.readLists(cx)).child(this.loading ? L("更新中…", "Loading…") : L("更新", "Reload"))))
       .when(Boolean(this.listError || this.configError), (el) => el.child(div().mx(8).mb(6).px(12).py(8).flex_none().rounded(8).bg(t.blocked + "1f").border(1).border_color(t.blocked + "66").text_size(12).text_color(t.foreground).child([this.listError, this.configError].filter(Boolean).join("\n"))))
-      .child(v_flex().id("pr-list").flex_1().min_h(0).px(6).pb(6).gap(2).overflow_y_scrollbar()
+      .child(v_flex().id("pr-list").flex_1().min_h(0).px(6).pb(6).gap(2).overflow_y_scrollbar().track_scroll(this.listScroll)
         .children(groups.flatMap(({ g, rows }) => [
           h_flex().flex_none().px(6).pt(10).pb(4).gap(6).items_center().border_b(1).border_color(t.border).text_size(11)
             .child(div().font_bold().text_color(t.foreground).child(g.label()))
@@ -2465,6 +2487,10 @@ export default class PrReview extends View {
     const button = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(8).text_size(12)
       .bg(on ? t.selected : t.surface).text_color(on ? t.foreground : t.muted).border(1).border_color(t.border)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click(onClick).child(label);
+    // The one thing to do here, filled: submitting a review, or merging your own pull request.
+    const primary = (id, label, tip, on, onClick) => div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(8).text_size(12)
+      .bg(t.solid).text_color(t.solid_foreground).border(1).border_color(on ? t.foreground : t.solid)
+      .cursor_pointer().hover((s) => s.opacity(0.85)).tooltip(tip).on_click(onClick).child(label);
     return v_flex().flex_none().px(16).py(8).gap(6).border_b(1).border_color(t.border)
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(14).font_bold().text_color(t.foreground).child(pr.title))
@@ -2475,14 +2501,15 @@ export default class PrReview extends View {
         .child(this.researchButton(t, button))
         .when(Boolean(this.research?.findings.length), (el) => el.child(button("b-research-copy", L("全部コピー", "Copy all"), L("下調べを全部、ファイルと行つきでコピー", "Copy every finding, with its file and line"), false, (_e, cx) => this.copyFindings(this.research.findings, cx))))
         .child(button("b-ask", L(`${agent.name} に聞く`, `Ask ${agent.name}`), this.chatTab() ? L("この PR の会話を右に開き、続けて聞く", "Open this pull request's session on the right and ask on") : L(`この PR について ${agent.name} に聞く（右に開きます。エージェントは PR 一覧の下で切り替えられます）`, `Ask ${agent.name} about this pull request (opens on the right; change the agent below the list)`), this.askOpen, (_e, cx) => { this.pressAsk(); cx.notify(); }))
-        .child(button("b-send", keyed(drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), "send"), withKey(L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), "send"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
+        .child((pr.mine ? button : primary)("b-send", keyed(drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), "send"), withKey(L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), "send"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
         // Your own pull request: merged from here (merge.js), and its failed CI run again.
         .when(pr.mine && failing(pr), (el) => el.child(button("b-rerun", this.rerunning === pr.url ? L("再実行中…", "Starting…") : L("CI を再実行", "Run CI again"),
           L("この commit で失敗した GitHub Actions の、失敗したジョブを再実行する", "Run the failed jobs of this commit's failed GitHub Actions again"), false, (_e, cx) => rerunCi(this, pr, cx))))
-        .when(pr.mine, (el) => el.child(button("b-merge", L("マージ", "Merge"), L("GitHub がマージできると言えば、ここからマージする（スタックは下からまとめて）", "Merge from here when GitHub says it can (a stack together, from the bottom)"),
+        .when(pr.mine, (el) => el.child(primary("b-merge", L("マージ", "Merge"), L("GitHub がマージできると言えば、ここからマージする（スタックは下からまとめて）", "Merge from here when GitHub says it can (a stack together, from the bottom)"),
           this.side === "merge", (_e, cx) => { this.side = this.side === "merge" ? null : "merge"; this.confirm = null; if (this.side === "merge") loadMerge(this, pr, cx); cx.notify(); })))
-        .child(div().id("open-pr").flex_none().px(8).h(24).flex().items_center().rounded(8).bg(t.solid).text_color(t.solid_foreground).text_size(12).cursor_pointer()
-          .hover((s) => s.opacity(0.85)).tooltip(pr.url).on_click(() => exec("open", [pr.url])).child(L("GitHub で開く", "Open on GitHub"))))
+        .child(div().id("open-pr").flex_none().px(8).h(24).flex().items_center().gap(6).rounded(8).text_color(t.muted).text_size(12).cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(pr.url).on_click(() => exec("open", [pr.url]))
+          .child(L("GitHub で開く", "Open on GitHub")).child(svg("mods/pr-review/icons/external-link.svg").size(12).flex_none())))
       .child(h_flex().gap(8).items_center().text_size(12).text_color(t.muted)
         .child(div().flex_none().child(`${pr.repo} #${pr.number}`))
         .child(div().flex_none().child(pr.author))
@@ -2598,10 +2625,10 @@ export default class PrReview extends View {
           else this.selectFile(f.path);
           cx.notify();
         })
-        .child(div().id(`v-${i}-${f.path}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4)
+        .child(div().id(`v-${i}-${f.path}`).w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4)
           .hover((s) => s.bg(t.selected)).tooltip(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにする（GitHub の Viewed）", "Mark as viewed (GitHub's Viewed)"))
           .on_click((_e, cx) => { cx.stop_propagation(); this.toggleViewed(f, cx); cx.notify(); })
-          .child(div().size(11).rounded(4).border(1).border_color(viewed ? t.ansi2 : t.input).when(viewed, (el) => el.bg(t.ansi2))))
+          .child(checkBox(viewed, t)))
         .child(div().flex_1().min_w(0).truncate().text_color(viewed || f.generated ? t.dim : t.foreground).child(name))
         .when(f.added, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(L("追加", "Added"))))
         .when(f.deleted, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(L("削除", "Deleted"))))
@@ -2630,9 +2657,9 @@ export default class PrReview extends View {
     const testCount = this.files.filter((f) => f.test).length;
     const generated = this.files.filter((f) => f.generated);
     // A group's heading: what follows is tests, or what a tool wrote.
-    const heading = (label, tip) => div().flex_none().px(6).pt(10).pb(2).text_size(11).font_medium().text_color(t.dim).tooltip(tip).child(label);
+    const heading = (label, tip) => div().flex_none().px(6).pt(10).pb(2).text_size(11).font_medium().text_color(t.muted).tooltip(tip).child(label);
     return v_flex().w(this.widths.files).flex_none().min_h(0)
-      .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().text_size(11).text_color(t.dim).border_b(1).border_color(t.border)
+      .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().text_size(11).text_color(t.muted).border_b(1).border_color(t.border)
         .child(div().tooltip(L("GitHub の Viewed の印", "GitHub's Viewed marks")).child(`${L("確認済み", "Viewed")} ${read} / ${this.files.length}`)))
       .child(v_flex().id("files-scroll").flex_1().min_h(0).p(4).overflow_y_scrollbar()
         .children(tree.map((x, i) => (x.dir ? dirRow(x, i) : fileRow(x.file, i, x.depth, false))))
@@ -2666,7 +2693,7 @@ export default class PrReview extends View {
           .when(changed, (e) => e.bg((left ? t.ansi1 : t.ansi2) + "18")).when(!r, (e) => e.bg(t.surface))
           .when(this.inRange(r), (e) => e.bg(t.accent + "2e"))
           .child(plus(r?.line != null, left ? "l" : "r"))
-          .child(div().w(40).h(ROW_H).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
+          .child(div().w(40).h(ROW_H).flex_none().text_right().text_color(t.muted).child(number === undefined ? "" : String(number)))
           .child(div().w(8).h(ROW_H).flex_none().text_color(left ? t.ansi1 : t.ansi2).child(changed ? r.kind : ""))
           .child(v_flex().flex_1().min_w(0).when(Boolean(r), (e) => e.cursor_text()).children(pieces.map((p, k) => h_flex().h(ROW_H).flex_none().whitespace_nowrap().overflow_hidden()
             .children(p.length ? this.codeLine(p, t, r ? this.selIn(left ? "l" : "r", i, starts[k], p.reduce((m, sg) => m + [...sg.text].length, 0)) : null) : [div().child(" ")]))));
@@ -2680,13 +2707,15 @@ export default class PrReview extends View {
       // A hunk's header shows the hidden lines above it on a press, the row after the last hunk those
       // below (expand.js); before the file is read, or with nothing hidden, it is only the header.
       const more = row.tail ? row.below : row.above ?? 0;
-      const label = !more ? null : row.tail ? L(`↓ 下の ${Math.min(more, STEP)} 行を表示（残り ${more} 行）`, `↓ Show ${Math.min(more, STEP)} more lines below (${more} left)`)
-        : L(`↑ 上の ${Math.min(more, STEP)} 行を表示（隠れている行 ${more}）`, `↑ Show ${Math.min(more, STEP)} lines above (${more} hidden)`);
-      return h_flex().w_full().px(12).h(ROW_H).flex_none().gap(12).items_center().text_color(t.dim)
-        .when(Boolean(more), (e) => e.bg(t.accent + "14").cursor_pointer().hover((s) => s.bg(t.accent + "2e")))
-        .when(Boolean(label), (e) => e.child(div().flex_none().text_color(t.accent).child(label)))
+      // All of it when it fits in one press; else one press's worth, and how many are left.
+      const n = Math.min(more, STEP), left = more > STEP ? L(`（残り ${more} 行）`, ` (${more} left)`) : "";
+      const label = !more ? null : row.tail ? L(`下の ${n} 行を表示${left}`, `Show ${n} lines below${left}`) : L(`上の ${n} 行を表示${left}`, `Show ${n} lines above${left}`);
+      return h_flex().id(`hunk-row-${i}`).w_full().px(12).h(ROW_H).flex_none().gap(12).items_center().text_color(t.muted)
+        .when(Boolean(more), (e) => e.bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .when(Boolean(label), (e) => e.child(h_flex().flex_none().gap(4).items_center()
+          .child(svg(`mods/pr-review/icons/arrow-${row.tail ? "down" : "up"}.svg`).size(12).flex_none()).child(label)))
         .child(div().flex_1().min_w(0).truncate().child(row.text))
-        .when(Boolean(this.current()?.fullError), (e) => e.id(`hunk-${i}`).tooltip(`${L("隠れている行を読めませんでした", "Could not read the hidden lines")}: ${this.current().fullError}`));
+        .when(Boolean(this.current()?.fullError), (e) => e.tooltip(`${L("隠れている行を読めませんでした", "Could not read the hidden lines")}: ${this.current().fullError}`));
     }
     if (kind === "outdated-head") {
       return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58).pt(12).gap(8).items_center().border_t(1).border_color(t.border).text_size(11)
@@ -2736,12 +2765,12 @@ export default class PrReview extends View {
           .bg(armed ? t.ansi1 : "#00000000").text_color(armed ? t.background : t.ansi1).cursor_pointer().hover((s) => s.bg(armed ? t.ansi1 : t.ansi1 + "26"))
           .child(busy ? L("削除中", "Deleting") : armed ? L("もう一度", "Again") : L("削除", "Delete"))) : null;
       return this.commentBox(row, i, t, { who: armed ? L("もう一度押すと GitHub からこのコメントを削除します（元に戻せません）", "Press again to delete this comment from GitHub (can't be undone)") : who,
-        color: t.ansi4 + "80", title: armed ? t.ansi1 : t.ansi4, bg: t.ansi4 + "2b", indent, action: remove });
+        color: t.input, title: armed ? t.ansi1 : t.muted, bg: t.raised, indent, action: remove });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .when(this.inRange(row), (e) => e.bg(t.accent + "2e"))
       .child(plus(row.line != null))
-      .child(div().w(40).flex_none().text_right().text_color(t.dim).child(row.number === undefined ? "" : String(row.number)))
+      .child(div().w(40).flex_none().text_right().text_color(t.muted).child(row.number === undefined ? "" : String(row.number)))
       .child(div().w(8).flex_none().text_color(kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : t.dim).child(kind === "+" || kind === "-" ? kind : ""))
       .child(h_flex().flex_1().min_w(0).whitespace_nowrap().overflow_hidden().when(["+", "-", " "].includes(kind), (e) => e.cursor_text()).children(this.codeLine(row.segs ?? [{ text: row.empty ? emptyText(row.empty) : row.text, kind: null }], t, this.selIn("one", i))));
   }
@@ -2809,7 +2838,6 @@ export default class PrReview extends View {
             .on_click((_e, cx) => { this.mark = null; cx.notify(); }).child(ico("x", 12, t.muted))));
       })
       .when(this.codeBusy, (el) => el.child(this.busyChip(t)))
-      .when(!this.codeBusy && this.view !== "preview" && this.view !== "tests" && !this.mark && !this.selRange(), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("名前をクリックでハイライト・ドラッグで文字を選択・+ でコメント（ドラッグで複数行）", "Click a name to highlight · drag to select · + to comment (drag for several lines)"))))
       .child(this.selChip(t))
       .when(this.view !== "preview" && this.view !== "tests" && this.oneSided(f), (el) => el.child(div().id("file-split-off").flex_none().px(8).h(22).flex().items_center().text_size(12).text_color(t.dim)
         .tooltip(L(`${f.added ? "追加されたファイル" : f.deleted ? "削除されたファイル" : f.del === 0 ? "追加だけの変更" : "削除だけの変更"}は片側しかないので、1 列で表示します。`, `${f.added ? "An added file" : f.deleted ? "A deleted file" : f.del === 0 ? "A change with only additions" : "A change with only deletions"} has one side, so it is shown unified.`)).child(L("1 列で表示", "Unified"))))
@@ -2819,13 +2847,13 @@ export default class PrReview extends View {
       .child(h_flex().id("file-viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(withKey(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにして、次のファイルへ（GitHub の Viewed）", "Mark as viewed and go to the next file (GitHub's Viewed)"), "viewed"))
         .on_click((_e, cx) => { this.toggleViewed(f, cx); cx.notify(); })
-        .child(div().size(11).rounded(4).border(1).border_color(viewed ? t.ansi2 : t.input).when(viewed, (el) => el.bg(t.ansi2)))
+        .child(checkBox(viewed, t))
         .child(div().text_color(viewed ? t.ansi2 : t.muted).child(L("確認済み", "Viewed")))
-        .when(Boolean(keyOf("viewed")), (el) => el.child(div().text_size(11).text_color(t.dim).child(keyOf("viewed")))))
+        .when(Boolean(keyOf("viewed")), (el) => el.child(div().text_size(11).opacity(0.7).text_color(viewed ? t.ansi2 : t.muted).child(keyOf("viewed")))))
       // Every key of the review screen, as keys.json has them now.
-      .when(KEY_HELP.some(([c]) => keyOf(c)), (el) => el.child(div().id("file-keys").flex_none().h(22).px(6).flex().items_center().rounded(4).text_size(11).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .tooltip(KEY_HELP.filter(([c]) => keyOf(c)).map(([c, ja, en]) => `${keysOf(c).join(" / ")}　${L(ja, en)}`).join("\n"))
-        .child(L("キー", "Keys")))), t);
+      .child(div().id("file-keys").flex_none().h(22).px(6).flex().items_center().rounded(4).text_size(11).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip([...KEY_HELP.filter(([c]) => keyOf(c)).map(([c, ja, en]) => `${keysOf(c).join(" / ")}　${L(ja, en)}`), "", ...MOUSE_HELP.map(([ja, en]) => L(ja, en))].join("\n"))
+        .child(L("キー", "Keys"))), t);
   }
 
   // While text is selected: how much, and a button that copies it (as Cmd+C does).
@@ -3239,7 +3267,7 @@ export default class PrReview extends View {
       .child(h_flex().flex_none().gap(8)
         .child(button("send-comment", L("コメントとして送る", "Comment"), "COMMENT", t.accent))
         .child(button("send-approve", L("Approve する", "Approve"), "APPROVE", t.ansi2)))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(L("送ったレビューは相手に通知され、取り消せません。マージはこの画面からはできません。", "A submitted review notifies people and can't be taken back. Merging is not done from this screen.")));
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(L("送ったレビューは相手に通知され、取り消せません。", "A submitted review notifies people and can't be taken back.")));
   }
 
   center(t) {

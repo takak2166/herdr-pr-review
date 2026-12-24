@@ -112,17 +112,19 @@ export function pressMerge(v, pr, cx) {
   v.mergeError = null;
   cx.notify();
   cx.spawn(async (cx) => {
+    // Another pull request may be shown by the time it is done: its pane is left alone.
+    const here = () => v.picked?.url === pr.url && v.side === "merge";
     try {
       const facts = await mergeFacts(pr);
       const why = blockers(facts, v.parent.get(pr.url));
-      if (why.length) { v.mergeOf = { url: pr.url, facts, error: null }; throw new Error(why.join(" / ")); }
+      if (why.length) { if (here()) v.mergeOf = { url: pr.url, facts, error: null }; throw new Error(why.join(" / ")); }
       const said = await merge(pr, facts);
       notify({ title: L("マージしました", "Merged"), body: `${pr.repoName} ${facts.set.map((p) => `#${p.number}`).join(" → ")}${said ? `\n${said.slice(0, 160)}` : ""}`, level: "info" });
       v.readLists(cx);
-      loadMerge(v, pr, cx);
+      if (here()) loadMerge(v, pr, cx);
     } catch (e) {
-      v.mergeError = String(e?.message ?? e);
-      v.mergeConfirm = false;
+      if (here()) { v.mergeError = String(e?.message ?? e); v.mergeConfirm = false; }
+      else notify({ title: L(`#${pr.number} をマージできませんでした`, `Could not merge #${pr.number}`), body: `${pr.repoName}: ${String(e?.message ?? e).slice(0, 200)}`, level: "warning" });
     }
     v.merging = false;
     cx.notify();
@@ -179,7 +181,7 @@ export function mergePane(v, t) {
           .child(div().flex_none().text_size(11).text_color(color).child(label));
       })))
       .when(why.length > 0, (e) => e.children(why.map((w) => line(w, t.blocked))))
-      .when(ready && facts.set.some((p) => p.mergeState === "UNSTABLE"), (e) => e.child(line(L("必須ではないチェックが失敗していますが、マージできます。", "A check that isn't required failed; it can still merge."), t.ansi3))))
+      .when(ready && facts.set.some((p) => p.mergeState === "UNSTABLE"), (e) => e.child(line(L("必須ではないチェックが失敗しているか、まだ終わっていませんが、マージできます。", "A check that isn't required failed or hasn't finished; it can still merge."), t.ansi3))))
     .child(div().id("merge-go").flex_none().h(30).flex().items_center().justify_center().rounded(8).text_size(12).border(1)
       .border_color(pressable ? t.ansi2 : t.border)
       .bg(pressable && v.mergeConfirm ? t.ansi2 : t.surface).text_color(!pressable ? t.dim : v.mergeConfirm ? t.background : t.foreground)

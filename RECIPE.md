@@ -34,7 +34,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 3. **The files** (250px; 160–560): `Viewed N / M` over a tree. Folders (chevron, `name/`, folded by
    a click; a folder holding one folder is joined with it), then files: a Viewed checkbox, the name,
    `Added` / `Deleted` / `Renamed`, the count of comments on it, a research badge (findings not
-   drafted or dismissed, colored by the most severe: `must n` in red, else the count in blue or
+   drafted or dismissed, colored by the most severe: `must n` in red, else the count in yellow or
    gray; hidden while the research is hidden), a pencil, `+add −del`. Tests (`_test.go`, `testdata/`,
    `tests/`, `__tests__/`, `e2e/`, `.test.ts`, `.spec.js`, `test_*.py`, `_spec.rb`, `*Test.java`) next
    under `Tests`, in a tree of their own (its folders fold apart from the code's), not dimmed. Generated files
@@ -48,7 +48,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    after them; in a pair, the words (letters, digits and `_` runs, spaces, single other characters)
    the other line lacks get the line's color at 30% (by the longest common run of words), unless the
    two share less than 40% of their non-space characters. Selection, search hits and the marked name
-   draw over it. Comments as cards under their line (author, age,
+   draw over it. Comments as cards under their line (the writer's
+   round GitHub picture at 16px, author, age,
    limited Markdown: quotes, code, bold, headings, lists, shields badges); drafts in the accent color.
    The composer opens at the foot. A hunk header reads `Show N lines above` (with how many are left
    when more than 20) with an arrow, on a raised band: a press shows 20 more of the head file's lines
@@ -80,10 +81,17 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - **Diff**: hover a line and its `+` shows; click it to comment; drag from a `+` across lines of the
   same side and hunk for a multi-line comment (Shift-click widens too). Click a name to mark every
   whole use of it. Drag over text to select it (I-beam pointer); Cmd+C or the bar's `Copy`.
+- **Newest commit**: the list may be minutes old, so opening a pull request asks for its head commit along
+  with the diff, and code, research and comments go with that commit. A later reading of the list that finds
+  another head keeps the diff shown and puts a line above it (`この PR は、開いたあとに更新されています`) with
+  `読み直す`, which opens the new diff at the same file.
 - **Viewed** is GitHub's own mark (`viewerViewedState`, `markFileAsViewed` / `unmarkFileAsViewed`),
-  read when the pull request opens; marking the shown file goes on to the next one not viewed.
+  read when the pull request opens; marking the shown file goes on to the next one not viewed, in the code
+  view too. There, this and the next and previous file keys pass over deleted files, which have no code to show.
   The mark shows at once and is taken back if GitHub refuses it.
-- **Comments**: drafts are kept per pull request in localStorage until sent. In the comment box
+- **Comments**: drafts, and the review's summary while the app runs, are kept per pull request, the drafts in
+  localStorage until sent. A draft keeps its line's text: after a push it moves to where that text is now, when the
+  file has it once; one that fits no line goes into the review's text. In the comment box
   Enter starts a new line (the editor does that itself and also emits `submit`), and only a `submit`
   with `secondary` (Cmd+Enter) saves the draft. Leaving the box (another line, file, pull request, the preview,
   a finding) saves what is written there as a draft unless it is still the text the box opened with;
@@ -92,13 +100,16 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   (one with a draft reply stays open), in the diff and in the preview's column. Threads on outdated lines
   (REST `line` null; `original_line` kept) come after the file's lines in the diff, under `古い行のコメント（n）`,
   and after the file's comments in the preview's column, each labelled `古い行 L<n>`; they can be answered
-  and a draft reply to one keeps its place. Labels `ask` / `imo` /
+  and a draft reply to one keeps its place. Comments on unchanged lines the diff leaves out come before those, under
+  `差分に出ていない行のコメント（n）`; those on the whole file (`subject_type` `file`) come before its lines. Labels `ask` / `imo` /
   `nits` / `tsubuyaki` insert a shields.io badge. `Submit review` sends one review (Comment or
   Approve) after a second press; with replies it builds a pending review, adds the replies, then
-  submits it (deleting the pending review if a step fails). A reply can instead go alone, at once: `返信だけ送る` in the
+  submits it (deleting the pending review if a step fails). `Submit review` waits until the diff and the comments are read, takes
+  the comment still open along, and clears only what was sent. A reply can instead go alone, at once: `返信だけ送る` in the
   reply box arms on the first press (`もう一度押すと送信`) and posts on the second
   (`POST repos/{repo}/pulls/{n}/comments/{root id}/replies`), removes the draft it was, and reads the
-  pull request again; an error says to check GitHub before sending again. A draft copies as text headed by its file
+  pull request again; an error says to check GitHub before sending again, and a reply whose box was left meanwhile
+  is kept as a draft. A draft copies as text headed by its file
   and lines (`path:10–14`, `（削除側）` on the old side, `（<login> への返信）` for a reply): `Copy` on its
   card and in the comment box (what is written now), an icon per draft and `Copy all` in the
   `Submit review` pane (every draft under `<repo>#<number> <title>` and the URL, in file and line
@@ -202,7 +213,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   The first question opens a tab `<repo>#<n> review` running the agent picked (its `run` from `knownAgents()`: `claude`,
   `codex --no-daemon`, `agent` for Cursor) in the clone (read-only
   instructions in the first message) and shows the right pane; with a session already there, the pane
-  opens on it and the question is sent into it (`hc send`, which waits for an unsent draft). `pr-review.ask-<n>` asks the nth chip's question.
+  opens on it and the question is sent into it (`hc send`, which waits for an unsent draft), as long as its agent
+  still runs: a tab whose agent has exited is a shell, so a new session starts instead. `pr-review.ask-<n>` asks the nth chip's question.
 - **Research** (`下調べ` in the header, or `pr-review.research`): the agent picked, only reading, with the model and effort from
   `config.json`'s `research.<agent>` (Claude Code: `claude -p`, Read / Grep / Glob only, default `opus` /
   `high`; Codex: `codex exec --sandbox read-only --output-schema`; Cursor: `agent -p --mode ask`; the last
@@ -224,8 +236,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   `title`, `points`, `sources` and a draft `comment`. Problems already in code the pull request
   doesn't change are left out, unless its change makes them happen or reach further. Findings on lines the diff doesn't show
   are left out; the rest are kept most severe first. Each shows under its line as a box headed
-  `下調べ · must · 食い違い`, red for must, blue for should, gray for nits (by kind, red for mismatch
-  and blue for unexplained, in research from before severities), with its grounds; nits start folded, as one row headed `下調べ · nits · <kind>` (`補足` for a supplement);
+  `下調べ · must · 食い違い`, red (`blocked`) for must, yellow (`ansi3`) for should, gray for nits (by kind, red for mismatch
+  and yellow for unexplained, in research from before severities), with its grounds; nits start folded, as one row headed `下調べ · nits · <kind>` (`補足` for a supplement);
   a click opens the comment box with the draft (on your own pull request a note of what to explain,
   otherwise a question, starting with the nits badge for a nit), where `対応不要` dismisses it. A finding with a draft made from it, or
   dismissed, folds to one row (deleting the draft brings it back). The button reads `下調べ n/m`
@@ -267,6 +279,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys. Labels
   come from `keys()` at run time (`⇧⌘J`), so a key someone rebinds shows as theirs.
 - `data/pr-review/images/`: the description's uploaded pictures, fetched once.
+- `data/pr-review/avatars/`: the pictures of those who commented, fetched once with `curl`.
 - `data/pr-review/config.json` (optional): `tabs` (with `alert`), `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`, `models`).
 - `data/pr-review/research/`: the research kept per pull request and head commit.
 - Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go` (`go` also for Tests), `claude`, `codex` or Cursor's `agent`, and for
@@ -358,6 +371,10 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - On your own pull request linking an ADR, research lists `nits · 補足` findings whose comment cites
   the ADR's section.
 - `全部コピー` puts every finding on the clipboard, each starting with its `path:line`, musts first.
+- A comment on the whole file shows above its first line, and one on an unchanged line outside the diff below
+  its last, each with its writer's picture.
+- A push to the pull request shown brings up the line above the diff at the list's next reading; `読み直す` loads the new diff,
+  and a draft written before it is still on its line.
 - A `nit` finding shows as one folded row; a `must` one is red and counted in the header button.
 - A file with a `must` finding shows `must 1` in red in the tree; drafting it changes the badge.
 - `errors_test.go` shows under `Tests`, after `errors.go`; Next file goes from one to the other.

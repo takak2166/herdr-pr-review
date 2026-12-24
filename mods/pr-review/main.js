@@ -949,6 +949,7 @@ export default class PrReview extends View {
           v.error ? `${L("Viewed の印を GitHub から読めませんでした", "Could not read the Viewed marks from GitHub")}: ${v.error}` : null,
         ].filter(Boolean).join("\n") || null;
         this.file = (this.files.find((f) => f.path === file) ?? this.files.find((f) => !this.isViewed(f)) ?? this.files[0])?.path ?? null;
+        this.placeDrafts();
         this.rebuild();
         this.warmGo(this.picked, cx);
       } catch (e) {
@@ -1678,6 +1679,7 @@ export default class PrReview extends View {
     this.colorFile(file);
     const threads = (this.detail?.threads ?? []).filter((c) => !c.outdated && c.line != null && c.path === file?.path);
     const drafts = this.draftsOf();
+    const placed = new Set(drafts.filter((d) => !d.reply && this.anchored(d)));
     // The comment box is as wide as the diff pane lets it be (not as wide as the longest code line).
     const boxW = this.commentWidth();
     const comment = (row, body) => { const lines = formatComment(body, boxW - 20 - (row.draft?.reply ? 24 : 0)); push({ ...row, lines }, 34 + lines.length * COMMENT_LINE); };
@@ -1703,7 +1705,7 @@ export default class PrReview extends View {
       if (row?.line == null) return;
       // GitHub's comments on this line, thread by thread, each thread followed by your unsent replies to it.
       threadsOf(threads.filter((c) => c.line === row.line && c.side === row.side), false);
-      drafts.forEach((d, index) => { if (!d.reply && d.path === row.path && d.line === row.line && d.side === row.side) comment({ kind: "draft", draft: d, index }, d.body); });
+      drafts.forEach((d, index) => { if (placed.has(d) && d.path === row.path && d.line === row.line && d.side === row.side) comment({ kind: "draft", draft: d, index }, d.body); });
       // What the research found on this line: whole until a draft is made of it or it is dismissed;
       // a nit starts folded.
       if (row.side !== "RIGHT") return;
@@ -1792,8 +1794,21 @@ export default class PrReview extends View {
   // A draft still has its place: the line it is on is in the diff, or (a reply) the comment it answers is still there.
   anchored(d) {
     if (d.reply) return (this.detail?.threads ?? []).some((c) => (c.reply ?? c.id) === d.reply);
-    const has = (line) => this.files.some((f) => f.path === d.path && f.rows.some((r) => r.line === line && r.side === d.side));
-    return has(d.line) && (d.startLine == null || has(d.startLine));
+    const has = (line, text) => this.files.some((f) => f.path === d.path && f.rows.some((r) => r.line === line && r.side === d.side && (text == null || r.text === text)));
+    return has(d.line, d.text) && (d.startLine == null || has(d.startLine));
+  }
+
+  // Drafts on lines that moved since they were written (a push changed what is above them) go to where
+  // their line's text is now, when the file has it once. The others don't fit a line any more (anchored).
+  placeDrafts() {
+    for (const d of this.draftsOf()) {
+      if (d.reply || d.text == null || this.anchored(d)) continue;
+      const rows = (this.files.find((f) => f.path === d.path)?.rows ?? []).filter((r) => r.side === d.side && r.text === d.text);
+      if (rows.length !== 1) continue;
+      if (d.startLine != null) d.startLine += rows[0].line - d.line;
+      d.line = rows[0].line;
+      save("drafts", this.drafts);
+    }
   }
 
   // The + of a line: a comment on that line, or -- with Shift, while a new comment is open on the same
@@ -2237,7 +2252,9 @@ export default class PrReview extends View {
     const { path, line, side, index, reply, to, startLine } = this.compose;
     const range = startLine != null && startLine < line ? { startLine } : {};
     const finding = this.compose.finding ? { finding: this.compose.finding } : {};
-    if (index == null) list.push({ path, line, side, body, ...range, ...(reply ? { reply, to } : {}), ...finding }); else list[index] = { ...list[index], body };
+    // What the line says: the draft stays with it when a push moves it (placeDrafts).
+    const text = this.files.find((f) => f.path === path)?.rows.find((r) => r.line === line && r.side === side)?.text;
+    if (index == null) list.push({ path, line, side, body, ...(text != null ? { text } : {}), ...range, ...(reply ? { reply, to } : {}), ...finding }); else list[index] = { ...list[index], body };
     save("drafts", this.drafts);
     if (this.compose.finding) this.openFindings.delete(this.compose.finding);
     this.compose = null;

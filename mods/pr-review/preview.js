@@ -329,7 +329,7 @@ function commentsHere(v) {
   const items = [...roots.entries()].map(([root, list]) => ({ kind: "thread", root, line: list[0].line, start: list[0].line, list }));
   v.draftsOf().forEach((d, index) => {
     if (d.reply) { const it = items.find((x) => x.root === d.reply); if (it) (it.drafts ??= []).push({ d, index }); return; }
-    if (d.path === path && d.side === "RIGHT") items.push({ kind: "draft", line: d.line, start: d.startLine ?? d.line, d, index });
+    if (d.path === path && d.side === "RIGHT" && v.anchored(d)) items.push({ kind: "draft", line: d.line, start: d.startLine ?? d.line, d, index });
   });
   return items.sort((a, b) => a.line - b.line);
 }

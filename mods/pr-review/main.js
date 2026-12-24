@@ -264,7 +264,8 @@ const stop = (_e, cx) => cx.stop_propagation();
 // researched before there were severities), and its name: the severity, then the kind. On your own
 // pull request an unexplained choice is a place to write the reason, on someone else's a question to ask;
 // a supplement (your own only) is a comment of your own that points reviewers at the design document.
-const findingColor = (f, t) => (f.severity === "must" ? t.ansi1 : f.severity === "should" ? t.blocked : f.severity === "nit" ? t.muted : f.kind === "mismatch" ? t.ansi1 : t.blocked);
+// The strongest color is the must's: `blocked` is a vivid red where ansi1 is a softer one, and yellow is no red.
+const findingColor = (f, t) => (f.severity === "nit" ? t.muted : f.severity === "must" || (!f.severity && f.kind === "mismatch") ? t.blocked : t.ansi3);
 // The icon a severity's badge and chip carry, so it doesn't rest on color alone.
 const SEVERITY_ICON = { must: "circle-alert", should: "info", nit: "circle-dot" };
 const findingLabel = (f, mine) => [

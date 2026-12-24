@@ -399,6 +399,8 @@ export default class PrReview extends View {
     this.note = null;
     // When the diff shown was asked for: a list read before that says nothing of a newer head commit.
     this.headAt = 0;
+    // The review summaries written and not sent, by pull request (the one shown is in the editor).
+    this.summaries = {};
     this.diffBusy = false;
     this.compose = null;
     this.confirm = null;
@@ -881,6 +883,8 @@ export default class PrReview extends View {
   // Opens a pull request, at its file `file` when it has it, else at the first one not viewed.
   pick(pr, cx, file = null) {
     this.keepUnsent();
+    if (this.picked) this.summaries[this.picked.url] = this.reviewBody.value();
+    this.reviewBody.set_value(this.summaries[pr.url] ?? "");
     this.cols = [this.newCol()];
     this.colAt = 0;
     this.picked = pr;
@@ -2202,8 +2206,9 @@ export default class PrReview extends View {
   // as the box opened with it (a draft's own body, a finding's wording) isn't saved again.
   keepUnsent() {
     const c = this.compose, body = this.editor.value().trim();
-    // A comment of yours being rewritten isn't a draft: leaving it drops the rewrite.
-    if (c && !c.edit && this.picked && body && body !== (c.initial ?? "").trim()) this.storeDraft();
+    // A comment of yours being rewritten isn't a draft: leaving it drops the rewrite. Nor is a reply on
+    // its way (sendReply), which becomes one only if it can't be sent.
+    if (c && !c.edit && !c.sending && this.picked && body && body !== (c.initial ?? "").trim()) this.storeDraft();
     this.compose = null;
   }
 
@@ -2217,20 +2222,28 @@ export default class PrReview extends View {
     const draft = c.index != null ? this.draftsOf()[c.index] : null;
     this.replyArmed = null;
     this.replying = true;
+    c.sending = true;
     this.composeNote = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         await postReply(pr, c.reply, body);
-        const list = this.drafts[pr.url] ?? [], at = list.indexOf(draft);
-        if (at >= 0) { list.splice(at, 1); if (!list.length) delete this.drafts[pr.url]; save("drafts", this.drafts); }
         if (this.compose === c) { this.compose = null; this.editor.set_value(""); }
+        if (draft) this.removeDrafts(pr.url, [draft]);
         notify({ title: L("返信を送りました", "Reply sent"), body: `${pr.repoName} #${pr.number} · ${c.to ?? ""}`, level: "success" });
         const detail = await prDetail(pr);
         if (this.picked?.url === pr.url) this.detail = detail;
       } catch (e) {
+        c.sending = false;
+        // Its box was left meanwhile: what it said is kept as a draft (the draft it was, or a new one).
+        if (this.compose !== c) {
+          const list = (this.drafts[pr.url] ??= []), at = list.indexOf(draft);
+          if (at >= 0) list[at] = { ...draft, body }; else list.push({ path: c.path, line: c.line, side: c.side, body, reply: c.reply, to: c.to });
+          save("drafts", this.drafts);
+          notify({ title: L("返信を送れませんでした（下書きに残しました）", "The reply was not sent (kept as a draft)"), body: `${pr.repoName} #${pr.number}\n${String(e?.message ?? e).slice(0, 200)}`, level: "warning" });
+        }
         // A write that errors may still have arrived: GitHub is the place to look before retrying.
-        if (this.compose === c) this.composeNote = `${L("返信を送れませんでした", "The reply was not sent")}: ${String(e?.message ?? e)}${L("（届いたかどうかは GitHub で確かめてから、送り直してください）", " (check on GitHub whether it arrived before sending again)")}`;
+        else this.composeNote = `${L("返信を送れませんでした", "The reply was not sent")}: ${String(e?.message ?? e)}${L("（届いたかどうかは GitHub で確かめてから、送り直してください）", " (check on GitHub whether it arrived before sending again)")}`;
       }
       this.replying = false;
       this.rebuild();
@@ -2240,7 +2253,7 @@ export default class PrReview extends View {
 
   saveDraft(cx) {
     if (this.compose?.edit) { this.sendEdit(cx); return; }
-    if (!this.storeDraft()) return;
+    if (this.compose?.sending || !this.storeDraft()) return;
     cx.notify();
   }
 
@@ -2352,36 +2365,57 @@ export default class PrReview extends View {
   }
 
   dropDraft(index) {
-    const list = this.draftsOf();
-    list.splice(index, 1);
-    if (!list.length) delete this.drafts[this.picked.url];
-    save("drafts", this.drafts);
-    this.compose = null;
+    if (this.compose?.index === index) this.compose = null;
+    this.removeDrafts(this.picked.url, [this.draftsOf()[index]]);
     this.rebuild();
+  }
+
+  // Takes `gone` out of a pull request's drafts. A box open on another draft stays on it; one open on a
+  // draft taken out goes on as a new comment.
+  removeDrafts(url, gone) {
+    const list = this.drafts[url] ?? [], left = list.filter((d) => !gone.includes(d));
+    const c = this.picked?.url === url ? this.compose : null;
+    if (c?.index != null) { const at = left.indexOf(list[c.index]); c.index = at < 0 ? null : at; }
+    if (left.length) this.drafts[url] = left; else delete this.drafts[url];
+    save("drafts", this.drafts);
   }
 
   // Sends everything written on this pull request as one review. The first press arms it;
   // the second one sends: what goes out reaches other people and cannot be taken back.
   send(event, cx) {
     if (this.sending) return;
+    // The comment still open goes with the rest, as a draft (a comment of yours being rewritten stays open).
+    if (!this.compose?.edit) this.keepUnsent();
     if (this.confirm !== event) { this.confirm = event; cx.notify(); return; }
     const pr = this.picked;
-    const drafts = this.draftsOf();
+    const drafts = [...this.draftsOf()];
+    // Until the diff and the comments are read, no draft can be told to fit its line.
+    if (drafts.some((d) => (d.reply ? !this.detail : this.diffText == null))) {
+      this.sendError = L("差分とコメントを読み終えていないので、下書きを行に付けて送れません。読み込みが終わってから（失敗しているときは PR を開き直してから）送ってください。", "The diff and the comments have not been read, so the drafts can't be put on their lines. Send once they are (open the pull request again if reading failed).");
+      this.confirm = null; cx.notify(); return;
+    }
     const lost = drafts.filter((d) => !this.anchored(d));
-    const body = [this.reviewBody.value().trim(), ...(lost.length ? [L("行に貼り直せなかったコメント:", "Comments that no longer fit a line:"), ...lost.map((d) => `- \`${d.path}:${d.line}\`${d.reply ? L(`（${d.to ?? ""} への返信）`, ` (reply to ${d.to ?? ""})`) : ""} ${d.body}`)] : [])].filter(Boolean).join("\n\n");
+    const summary = this.reviewBody.value();
+    const body = [summary.trim(), ...(lost.length ? [L("行に貼り直せなかったコメント:", "Comments that no longer fit a line:"), ...lost.map((d) => `- \`${d.path}:${d.line}\`${d.reply ? L(`（${d.to ?? ""} への返信）`, ` (reply to ${d.to ?? ""})`) : ""} ${d.body}`)] : [])].filter(Boolean).join("\n\n");
     const comments = drafts.filter((d) => !d.reply && this.anchored(d)).map(({ path, line, side, body, startLine }) => ({ path, line, side, body, ...(startLine != null ? { start_line: startLine, start_side: side } : {}) }));
     const replies = drafts.filter((d) => d.reply && this.anchored(d)).map((d) => ({ to: d.reply, body: d.body }));
     if (event === "COMMENT" && !body && !comments.length && !replies.length) { this.sendError = L("送る内容がありません。本文か行コメントを書いてください。", "Nothing to send: write a summary or a line comment."); this.confirm = null; cx.notify(); return; }
     this.sending = true;
     this.sendError = null;
+    const found = this.research;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         await submitReview(pr, { event, body, comments, replies });
-        delete this.drafts[pr.url];
-        save("drafts", this.drafts);
-        this.reviewBody.set_value("");
-        this.side = null;
+        // What was written while it was on its way stays: only what went out is gone.
+        this.removeDrafts(pr.url, drafts);
+        const here = this.picked?.url === pr.url;
+        if (here && this.reviewBody.value() === summary) this.reviewBody.set_value("");
+        if (this.summaries[pr.url] === summary) delete this.summaries[pr.url];
+        if (here && this.side === "send") this.side = null;
+        // The findings sent count as drafted still, though their drafts are gone.
+        const key = found && `${pr.url}@${found.sha}`, made = drafts.filter((d) => d.finding).map((d) => [d.finding, "drafted"]);
+        if (key && made.length) { this.researchDone[key] = { ...(this.researchDone[key] ?? {}), ...Object.fromEntries(made) }; save("research-done", this.researchDone); }
         notify({ title: event === "APPROVE" ? L("Approve しました", "Approved") : L("レビューを送信しました", "Review submitted"), body: L(`${pr.repoName} #${pr.number}（行コメント ${comments.length} 件・返信 ${replies.length} 件）`, `${pr.repoName} #${pr.number} (${comments.length} line comments, ${replies.length} replies)`), level: "info" });
         this.rebuild();
         this.readLists(cx);

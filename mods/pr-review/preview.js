@@ -371,8 +371,8 @@ function pick(v, start, end, label) {
   }
   p.note = null;
   // A new comment being written moves to the block pressed, its text with it; a reply or a draft being
-  // rewritten is kept as a draft (keepUnsent) and the box starts empty.
-  const keep = v.compose && v.compose.index == null && !v.compose.reply;
+  // rewritten is kept as a draft (keepUnsent), a comment on GitHub being rewritten is let go, and the box starts empty.
+  const keep = v.compose && v.compose.index == null && !v.compose.reply && !v.compose.edit;
   const initial = keep ? v.compose.initial ?? "" : "";
   if (!keep) v.keepUnsent();
   v.composeNote = null;

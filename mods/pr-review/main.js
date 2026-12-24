@@ -411,6 +411,8 @@ export default class PrReview extends View {
     this.headAt = 0;
     // The review summaries written and not sent, by pull request (the one shown is in the editor).
     this.summaries = {};
+    // When a session was started for a question, by its tab's name.
+    this.askedAt = {};
     this.diffBusy = false;
     this.compose = null;
     this.confirm = null;
@@ -2500,8 +2502,13 @@ export default class PrReview extends View {
   chatTab(pr = this.picked) {
     if (!pr) return null;
     const names = [`${pr.repoName}#${pr.number}${CHAT_SUFFIX}`, `${pr.repoName}#${pr.number}${OLD_CHAT_SUFFIX}`];
-    return spaces().flatMap((sp) => sp.tabs).find((x) => names.includes(x.name)) ?? null;
+    const tabs = spaces().flatMap((sp) => sp.tabs).filter((x) => names.includes(x.name));
+    return tabs.find((x) => x.status) ?? tabs[0] ?? null;
   }
+
+  // The agent of a session's tab still runs (or was started a moment ago): a question can go to it. When it
+  // ended, the tab is a shell, which would run the question as a command.
+  chatAlive(tab) { return Boolean(tab.status) || Date.now() - (this.askedAt[tab.name] ?? 0) < 60000; }
 
   // The questions "Ask" offers: yours from config.json, else the screen's two.
   prompts() { return this.config?.prompts ?? defaultPrompts(); }
@@ -2522,11 +2529,11 @@ export default class PrReview extends View {
     const tab = this.chatTab(pr);
     this.askOpen = false;
     run("layout.show", { id: "review-chat" });
-    if (tab) {
+    if (tab && this.chatAlive(tab)) {
       // The running session already knows the pull request: the question goes into it as the next
       // message. `hc send` waits while something you typed there is still unsent.
       run("tab.select", { id: tab.id });
-      const terminal = panes().find((p) => p.tab === tab.id && p.terminal)?.terminal;
+      const its = panes().filter((p) => p.tab === tab.id && p.terminal), terminal = (its.find((p) => p.status) ?? its[0])?.terminal;
       if (!terminal) { notify({ title: L("質問を送れませんでした", "Could not send the question"), body: L(`${tab.name} のタブに端末が見つかりません。`, `The ${tab.name} tab has no terminal.`), level: "warning" }); return; }
       cx.spawn(async () => {
         const r = await hc(["send", terminal, preset.ask]);
@@ -2540,6 +2547,7 @@ export default class PrReview extends View {
       const task = L(
         `${preset.ask}\n\nPR: ${pr.url}\n題: ${pr.title}\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、GitHub への投稿（コメント・レビュー・マージ）はしないでください。まず gh pr view と gh pr diff で内容を確かめてください。`,
         `${preset.ask}\n\nPR: ${pr.url}\nTitle: ${pr.title}\n\nOnly read: don't switch branches, change files, or post to GitHub (comments, reviews, merges). Start with gh pr view and gh pr diff.`);
+      this.askedAt[name] = Date.now();
       run("tab.new", { name, folder, argv: this.agentArgv(), task });
     });
     // Once the tab exists, the pane is shown again: nothing else may have closed it meanwhile.

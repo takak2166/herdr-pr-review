@@ -583,7 +583,12 @@ export default class PrReview extends View {
     else if (c === "references") this.goReferences(cx);
     // `search-<text>`: as typing <text> in the search box (for scripts).
     else if (c.startsWith("search-")) this.search.set_value(c.slice(7));
-    else if (c === "find") { if (this.picked) this.openFind(); }
+    else if (c === "find") {
+      if (!this.picked) return;
+      // The search is over the diff's or the code's lines.
+      if (this.view === "tests" || this.view === "preview") { this.keepUnsent(); this.view = "diff"; }
+      this.openFind();
+    }
     else if (c.startsWith("find-")) { if (!this.findOpen) this.openFind(); this.findInput.set_value(c.slice(5)); this.runFind(cx); }
     else if (c === "next-file" || c === "prev-file") this.stepFile(c === "next-file" ? 1 : -1, cx);
     // `file-<path>`: that file of the pull request, as a click in the tree does.
@@ -1724,6 +1729,9 @@ export default class PrReview extends View {
     const push = (row, size = ROW_H) => { rows.push(row); sizes.push(size); };
     const file = this.current();
     this.file = file?.path ?? null;
+    // The places kept among the rows (the marked name's, the comment jumped to) are those of one file.
+    const rowsOf = `${this.picked?.url}|${this.file}`;
+    if (rowsOf !== this.rowsOf) { this.rowsOf = rowsOf; this.markAt = -1; this.jumped = null; }
     this.colorFile(file);
     const threads = (this.detail?.threads ?? []).filter((c) => !c.outdated && c.line != null && c.path === file?.path);
     const drafts = this.draftsOf();
@@ -2009,6 +2017,8 @@ export default class PrReview extends View {
     this.findOpen = false;
     this.findHits = [];
     this.findAt = -1;
+    // Opened again with the same words, Enter looks for them anew.
+    this.findKey = null;
     this.selFocus.focus();
   }
 

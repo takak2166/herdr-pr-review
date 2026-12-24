@@ -10,11 +10,19 @@ cache="$HOME/Library/Caches/herdr-pr-review"
 tree="$cache/trees/$sha"
 mkdir -p "$cache/trees" || exit 1
 if [ ! -f "$tree/.complete" ]; then
-  rm -rf "$tree.part" && mkdir -p "$tree.part" || exit 1
-  git -C "$clone" archive "$sha" | tar -x -C "$tree.part" || { rm -rf "$tree.part"; exit 1; }
-  touch "$tree.part/.complete" && rm -rf "$tree" && mv "$tree.part" "$tree" || exit 1
+  # Two runs may take out the same commit at once: each into a folder of its own, and the first one done counts.
+  part="$tree.$$.part"
+  # A folder without the mark is what a removal cut short left.
+  [ -d "$tree" ] && [ ! -f "$tree/.complete" ] && rm -rf "$tree"
+  mkdir -p "$part" || exit 1
+  git -C "$clone" archive "$sha" | tar -x -C "$part" || { rm -rf "$part"; exit 1; }
+  touch "$part/.complete" || exit 1
+  # rename(2) refuses a folder that is there already (mv would move into it).
+  perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$part" "$tree" || rm -rf "$part"
+  [ -f "$tree/.complete" ] || exit 1
 fi
 touch "$tree"
-# Older trees go: each is a whole checkout.
+# What a stopped run left behind goes, and older trees do: each is a whole checkout.
+find "$cache/trees" -maxdepth 1 -name '*.part' -mmin +60 -exec rm -rf {} +
 ls -1t "$cache/trees" | grep -v '\.part$' | tail -n +6 | while read -r old; do rm -rf "$cache/trees/$old"; done
 printf '%s\n' "$tree"

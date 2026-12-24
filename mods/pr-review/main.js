@@ -989,6 +989,7 @@ export default class PrReview extends View {
   toggleCode(cx) {
     if (!this.picked) return;
     if (this.view === "code") {
+      this.dropLookups();
       this.view = "diff";
       const path = this.code?.path;
       if (path && this.files.some((f) => f.path === path)) {
@@ -1073,13 +1074,15 @@ export default class PrReview extends View {
   openCode(path, cx, { line = null, name = null } = {}) {
     const pr = this.picked;
     const col = this.cols[this.colAt];
+    // The file asked for last is the one shown, whichever is read first.
+    const opening = col.opening = {};
     this.view = "code";
     this.codeBusy = true;
     this.codeWait = L(`${path.split("/").pop()} を読み込んでいます…`, `Reading ${path.split("/").pop()}…`);
     this.codeNote = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const still = () => this.picked?.url === pr.url && this.cols.includes(col);
+      const still = () => this.picked?.url === pr.url && this.cols.includes(col) && col.opening === opening;
       let raw = null, failed = null;
       try { raw = await fileAt(pr, path); } catch (err) { failed = err; }
       if (!still()) return;
@@ -1124,8 +1127,16 @@ export default class PrReview extends View {
     return this.code ? { view: "code", path: this.code.path, line: this.codeAt + 1, mark: this.mark } : null;
   }
 
+  // Lets go of the lookups still running (F12, Shift+F12): you went elsewhere, so their answers don't move you.
+  dropLookups() {
+    this.defToken = (this.defToken ?? 0) + 1;
+    this.refsToken = (this.refsToken ?? 0) + 1;
+    this.codeBusy = false;
+  }
+
   // Goes to a place `place()` gave.
   goTo(to, cx) {
+    this.dropLookups();
     this.candidates = null;
     if (to.view !== "diff") { this.openCode(to.path, cx, { line: to.line, name: to.mark }); return; }
     this.view = "diff";

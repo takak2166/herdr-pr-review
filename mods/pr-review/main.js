@@ -138,6 +138,14 @@ const CHIP_W = 52;
 const CHIP_GAP = 4;
 // Tabs to spaces for the code view (the diff does this when it reads the patch).
 const untabLine = (text) => (text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4)) : text);
+const WIDE = /[\u2e80-\uffff]/;
+/** How wide `text` is in the diff's font, px. */
+function textWidth(text) {
+  if (!WIDE.test(text)) return text.length * HIT_W;
+  let w = 0;
+  for (const ch of text) w += ch.charCodeAt(0) < 0x2e80 ? HIT_W : HIT_WIDE;
+  return w;
+}
 const IDENT = /[A-Za-z0-9_$]/;
 /** The name (identifier) at `x` px into `text`, or null. */
 function nameAtX(text, x) {
@@ -1107,13 +1115,13 @@ export default class PrReview extends View {
         let state = null, widest = 0;
         const rows = text.replace(/\n$/, "").split("\n").map((l) => {
           const line = untabLine(l);
-          widest = Math.max(widest, line.length);
+          widest = Math.max(widest, textWidth(line));
           if (!lang) return { text: line, segs: [{ text: line, kind: null }] };
           const h = highlightLine(line, lang, state);
           state = h.state;
           return { text: line, segs: h.segs };
         });
-        this.code = { path, rows, width: Math.max(300, (widest + 1) * HIT_W + 80) };
+        this.code = { path, rows, width: Math.max(300, widest + HIT_W + 80) };
         if (name) this.mark = name;
         this.codeAt = line != null ? Math.min(rows.length - 1, Math.max(0, line - 1)) : 0;
         this.scrollCode(this.codeAt, line != null ? "center" : "top", cx);
@@ -1780,7 +1788,7 @@ export default class PrReview extends View {
     // A file changed on one side only (lines only added, or only removed) shows in one column whatever the setting.
     const split = this.split && !this.oneSided(file);
     if (file && !split) {
-      for (const row of file.rows) { if (row.hidden) continue; push(row); commentsOn(row); widest = Math.max(widest, row.text.length); }
+      for (const row of file.rows) { if (row.hidden) continue; push(row); commentsOn(row); widest = Math.max(widest, textWidth(row.text)); }
     } else if (file) {
       // Each half wraps to its share of the pane: line number, mark and gaps take 64px of it, and a
       // little is kept spare, since the widths here are estimates of the font's.
@@ -1797,24 +1805,26 @@ export default class PrReview extends View {
         push({ kind: "pair", left, right, l, r, lines }, lines * ROW_H);
       };
       // Removed lines pair with the added lines that follow them; an unchanged line stands on both sides.
-      let gone = [], come = [];
+      let gone = [], come = [], ends = [];
       const flush = () => {
         for (let k = 0; k < Math.max(gone.length, come.length); k++) {
           const left = gone[k] ?? null, right = come[k] ?? null;
           pushPair(left, right);
           commentsOn(left);
           commentsOn(right);
-          widest = Math.max(widest, left?.text.length ?? 0, right?.text.length ?? 0);
         }
-        gone = []; come = [];
+        for (const row of ends) push(row);
+        gone = []; come = []; ends = [];
       };
       for (const row of file.rows) {
         if (row.hidden) continue;
         if (row.kind === "-") gone.push(row);
         else if (row.kind === "+") come.push(row);
+        // "\\ No newline at end of file" stands between a removed line and the added one it pairs with.
+        else if (row.kind === "" && row.text.startsWith("\\")) ends.push(row);
         else {
           flush();
-          if (row.kind === " ") { pushPair(row, row); commentsOn(row); widest = Math.max(widest, row.text.length); }
+          if (row.kind === " ") { pushPair(row, row); commentsOn(row); }
           else push(row);
         }
       }
@@ -1840,7 +1850,7 @@ export default class PrReview extends View {
     for (const size of sizes) this.tops.push(this.tops[this.tops.length - 1] + size);
     // Side by side, the two halves share the pane (a long line is cut at its half's edge);
     // in one column the pane scrolls sideways to the longest line.
-    this.width = split ? 300 : Math.max(300, (widest + 1) * HIT_W + ONE_X0 + 16);
+    this.width = split ? 300 : Math.max(300, widest + HIT_W + ONE_X0 + 16);
   }
 
   commentWidth() {
@@ -2589,7 +2599,7 @@ export default class PrReview extends View {
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(div().text_size(12).text_color(pr.draft || group === "watch" ? t.muted : t.foreground).child(pr.title))
           .child(h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
-            .child(div().flex_none().child(`${pr.repoName} #${pr.number}`))
+            .child(h_flex().min_w(0).gap(4).child(div().min_w(0).truncate().child(pr.repoName)).child(div().flex_none().child(`#${pr.number}`)))
             .child(div().min_w(0).truncate().child(pr.author))
             // Set in under its base, the base needs no saying; standing alone, it does.
             .when(Boolean(base) && depth === 0, (el) => el.child(div().flex_none().text_color(t.muted).child(`${L("ベース", "base")}: #${base?.number}`)))
@@ -3548,7 +3558,7 @@ export default class PrReview extends View {
                 .on_scroll_wheel((_e, cx) => this.hideHover(cx))
                 // A drag that started on a + ends wherever the button is let go; so does a selection.
                 .on_mouse_up("left", (_e, cx) => {
-                  if (this.drag) { this.dragged = this.endDrag(); cx.notify(); }
+                  if (this.drag && this.drag.pane == null) { this.dragged = this.endDrag(); cx.notify(); }
                   if (this.sel?.active) { this.endSel(); cx.notify(); }
                 })
                 // Only the rows on screen are drawn, so a long diff draws as fast as a short one.

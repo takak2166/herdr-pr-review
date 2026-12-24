@@ -231,11 +231,12 @@ export async function prDiff(pr, stage) {
   } catch (e) {
     if (!/406|maximum number of (files|lines)|too_large/i.test(String(e?.message ?? e))) throw e;
     stage(L("大きな PR のため、ファイルごとの差分を集めています…", "A large pull request: gathering the diff file by file…"));
-    const out = await gh(["api", "--paginate", `repos/${pr.repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[] | {filename, patch}"], 180000);
+    const out = await gh(["api", "--paginate", `repos/${pr.repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[] | {filename, patch, status, from: .previous_filename}"], 180000);
     // A file GitHub gives no patch for (binary, or too large) comes with no lines; the screen says so.
     return out.split("\n").filter(Boolean).map((line) => {
       const f = JSON.parse(line);
-      return `diff --git a/${f.filename} b/${f.filename}${f.patch ? `\n${f.patch}` : ""}`;
+      const head = { added: "\nnew file mode 100644", removed: "\ndeleted file mode 100644", renamed: `\nrename from ${f.from}\nrename to ${f.filename}` }[f.status] ?? "";
+      return `diff --git a/${f.from ?? f.filename} b/${f.filename}${head}${f.patch ? `\n${f.patch}` : ""}`;
     }).join("\n");
   }
 }

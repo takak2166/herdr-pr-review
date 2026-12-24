@@ -573,7 +573,7 @@ export default class PrReview extends View {
     else if (c.startsWith("agent-")) this.setAgent(c.slice(6));
     // `model-2`: the agent's second model in config.json's `research.<agent>.models`.
     else if (/^model-\d+$/.test(c)) { const m = this.modelChoices()[Number(c.slice(6)) - 1]; if (m) this.setModel(m.model); }
-    else if (c === "viewed" && this.current()) this.toggleViewed(this.current(), cx);
+    else if (c === "viewed") { const f = this.shownFile(); if (f) this.toggleViewed(f, cx); }
     else if (c === "split") this.setSplit(!this.split);
     else if (c === "fold-list") { this.listFolded = !this.listFolded; save("list-folded", this.listFolded); }
     else if (c === "preview") { if (previewKind(this.current())) { togglePreview(this); this.keepUnsent(); } }
@@ -585,7 +585,7 @@ export default class PrReview extends View {
     else if (c.startsWith("search-")) this.search.set_value(c.slice(7));
     else if (c === "find") { if (this.picked) this.openFind(); }
     else if (c.startsWith("find-")) { if (!this.findOpen) this.openFind(); this.findInput.set_value(c.slice(5)); this.runFind(cx); }
-    else if (c === "next-file" || c === "prev-file") this.stepFile(c === "next-file" ? 1 : -1);
+    else if (c === "next-file" || c === "prev-file") this.stepFile(c === "next-file" ? 1 : -1, cx);
     // `file-<path>`: that file of the pull request, as a click in the tree does.
     else if (c.startsWith("file-") && this.files.some((f) => f.path === c.slice(5))) this.selectFile(c.slice(5));
     else if (/^width-(list|files|side)-(\d+|reset)$/.test(c)) {
@@ -1559,10 +1559,22 @@ export default class PrReview extends View {
   }
 
   // The file `by` places after (or before) the shown one, in the order the list has them.
-  stepFile(by) {
-    const order = this.files;
-    const to = order[order.findIndex((f) => f.path === this.current()?.path) + by];
-    if (to) this.selectFile(to.path);
+  stepFile(by, cx) {
+    const order = this.showable();
+    const to = order[order.findIndex((f) => f.path === this.shownFile()?.path) + by];
+    if (to) this.showFile(to.path, cx);
+  }
+
+  // The pull request's file on screen: the diff's, or the code view's own (none when that is another file
+  // of the repository).
+  shownFile() { return this.view === "code" ? this.files.find((f) => f.path === this.code?.path) ?? null : this.current(); }
+  // The files the view shown can show: a deleted one has no code at the head commit.
+  showable() { return this.view === "code" ? this.files.filter((f) => !f.deleted) : this.files; }
+  // Goes to a file of the pull request in the view shown, as a click in the tree does.
+  showFile(path, cx) {
+    if (this.view !== "code") { this.selectFile(path); return; }
+    this.back = []; this.forward = []; this.candidates = null;
+    this.openCode(path, cx);
   }
 
   // Colors a file's lines once (kept on the rows). Each side carries its own open comment or string:
@@ -1686,10 +1698,10 @@ export default class PrReview extends View {
         cx.notify();
       }
     });
-    if (marking && file.path === this.current()?.path) {
-      const at = this.files.findIndex((f) => f.path === file.path);
-      const next = [...this.files.slice(at + 1), ...this.files.slice(0, at)].find((f) => !this.isViewed(f));
-      if (next) { this.selectFile(next.path); return; }
+    if (marking && file.path === this.shownFile()?.path) {
+      const order = this.showable(), at = order.findIndex((f) => f.path === file.path);
+      const next = [...order.slice(at + 1), ...order.slice(0, at)].find((f) => !this.isViewed(f));
+      if (next) { this.showFile(next.path, cx); return; }
     }
     this.rebuild();
   }
@@ -2781,8 +2793,7 @@ export default class PrReview extends View {
         .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${f.path}\n${this.view === "code" ? L("クリックで開く・⌘クリックで右の列に並べて開く", "Click to open · ⌘-click to open beside, in a right column") : L("クリックでこのファイルを開く", "Click to open this file")}`)
         .on_click((e, cx) => {
           if (this.view === "code" && e?.modifiers?.platform) this.openSide(f.path, cx);
-          else if (this.view === "code") { this.back = []; this.forward = []; this.candidates = null; this.openCode(f.path, cx); }
-          else this.selectFile(f.path);
+          else this.showFile(f.path, cx);
           cx.notify();
         })
         .child(div().id(`v-${i}-${f.path}`).w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4)
@@ -2987,8 +2998,8 @@ export default class PrReview extends View {
       .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(tip).on_click(onClick).child(label);
     return this.busyLook(h_flex().h(28).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).text_size(12)
-      .child(button("file-prev", keyed(L("前", "Prev"), "prev-file"), withKey(L("前のファイル", "Previous file"), "prev-file"), false, (_e, cx) => { this.stepFile(-1); cx.notify(); }))
-      .child(button("file-next", keyed(L("次", "Next"), "next-file"), withKey(L("次のファイル", "Next file"), "next-file"), false, (_e, cx) => { this.stepFile(1); cx.notify(); }))
+      .child(button("file-prev", keyed(L("前", "Prev"), "prev-file"), withKey(L("前のファイル", "Previous file"), "prev-file"), false, (_e, cx) => { this.stepFile(-1, cx); cx.notify(); }))
+      .child(button("file-next", keyed(L("次", "Next"), "next-file"), withKey(L("次のファイル", "Next file"), "next-file"), false, (_e, cx) => { this.stepFile(1, cx); cx.notify(); }))
       .child(div().flex_1().min_w(0).truncate().px(6).font_family(settings().font_family ?? "JetBrains Mono").text_color(viewed ? t.muted : t.foreground).child(f.path))
       .when(f.added, (el) => el.child(div().flex_none().px(6).rounded(4).bg(t.ansi2 + "26").text_size(11).text_color(t.ansi2).child(L("追加", "Added"))))
       .when(f.deleted, (el) => el.child(div().flex_none().px(6).rounded(4).bg(t.ansi1 + "26").text_size(11).text_color(t.ansi1).child(L("削除", "Deleted"))))

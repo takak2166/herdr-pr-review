@@ -292,6 +292,9 @@ const decisionOf = (pr) => ({
   APPROVED: [L("承認済み", "Approved"), "ansi2"], CHANGES_REQUESTED: [L("修正の依頼", "Changes requested"), "ansi1"], REVIEW_REQUIRED: [L("レビュー待ち", "Review required"), "ansi3"],
 })[pr.decision] ?? null;
 
+// Where a thread not drawn under its line belongs, before its author's name (see rebuild's threadsOf).
+const whereOld = (old, line) => (!old ? "" : `${old === "away" ? `L${line}` : oldLine(line)} · `);
+
 // What each column of the code view keeps for itself (the view can show two files side by side).
 // `this.<field>` reads and writes the column in use (`this.colAt`); see init() and inCol().
 const COL_FIELDS = ["code", "codeAt", "codeBusy", "codeWait", "codeNote", "codeScroll", "codePlain", "codeH", "mark", "markAt", "markWord",
@@ -1665,7 +1668,8 @@ export default class PrReview extends View {
     const boxW = this.commentWidth();
     const comment = (row, body) => { const lines = formatComment(body, boxW - 20 - (row.draft?.reply ? 24 : 0)); push({ ...row, lines }, 34 + lines.length * COMMENT_LINE); };
     // GitHub's comments, thread by thread, each thread followed by your unsent replies to it. `old`:
-    // threads on lines the diff no longer has (outdated), which say the line they were on.
+    // threads not under their line, which say where they belong (whereOld): on a line the diff no longer
+    // has (true), on one it leaves out ("away"), or on the whole file ("whole").
     const threadsOf = (here, old) => {
       for (const root of [...new Set(here.map((c) => c.reply ?? c.id))]) {
         const list = here.filter((c) => (c.reply ?? c.id) === root);
@@ -1679,6 +1683,8 @@ export default class PrReview extends View {
         drafts.forEach((d, index) => { if (d.reply === root) comment({ kind: "draft", draft: d, index }, d.body); });
       }
     };
+    // The lines the diff shows.
+    const shownLines = new Set((file?.rows ?? []).filter((r) => !r.hidden && r.line != null).map((r) => `${r.side}:${r.line}`));
     const commentsOn = (row) => {
       if (row?.line == null) return;
       // GitHub's comments on this line, thread by thread, each thread followed by your unsent replies to it.
@@ -1696,6 +1702,8 @@ export default class PrReview extends View {
     };
     const findings = this.showResearch ? this.research?.findings ?? [] : [];
     const done = this.findingsDone();
+    // Comments on the file as a whole come before its lines.
+    threadsOf((this.detail?.threads ?? []).filter((c) => c.whole && c.path === file?.path), "whole");
     let widest = 0;
     // A file changed on one side only (lines only added, or only removed) shows in one column whatever the setting.
     const split = this.split && !this.oneSided(file);
@@ -1739,6 +1747,13 @@ export default class PrReview extends View {
         }
       }
       flush();
+    }
+    // Comments on unchanged lines the diff leaves out (GitHub takes them on lines it shows when asked), after
+    // the file's lines.
+    const away = threads.filter((c) => !shownLines.has(`${c.side}:${c.line}`)).sort((a, b) => a.line - b.line);
+    if (away.length) {
+      push({ kind: "outdated-head", count: new Set(away.map((c) => c.reply ?? c.id)).size, away: true }, ROW_H + 16);
+      threadsOf(away, "away");
     }
     // The comments on lines this diff no longer has, after the file's lines, in the order of those lines.
     const old = (this.detail?.threads ?? []).filter((c) => c.outdated && c.path === file?.path).sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
@@ -2274,7 +2289,7 @@ export default class PrReview extends View {
   copyDrafts(list, cx) {
     if (!list.length) return;
     const one = (d) => [
-      `${d.path}:${d.startLine != null ? `${d.startLine}–${d.line}` : d.line}${d.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}${d.reply ? L(`（${d.to ?? ""} への返信）`, ` (reply to ${d.to ?? ""})`) : ""}`,
+      `${d.path}${d.line == null ? "" : `:${d.startLine != null ? `${d.startLine}–` : ""}${d.line}`}${d.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}${d.reply ? L(`（${d.to ?? ""} への返信）`, ` (reply to ${d.to ?? ""})`) : ""}`,
       d.body,
     ].join("\n");
     const pr = this.picked;
@@ -2660,7 +2675,7 @@ export default class PrReview extends View {
     const drafted = new Set(this.draftsOf().map((d) => d.path));
     // How many comments GitHub has on each file's lines: the diff shows one file, so the list says where the talk is.
     const talks = new Map();
-    for (const c of this.detail?.threads ?? []) if (!c.outdated && c.line != null) talks.set(c.path, (talks.get(c.path) ?? 0) + 1);
+    for (const c of this.detail?.threads ?? []) if (!c.outdated && (c.whole || c.line != null)) talks.set(c.path, (talks.get(c.path) ?? 0) + 1);
     // The research's findings on each file not yet drafted or dismissed, most severe first, while
     // they are shown in the diff: where to read first.
     const handled = this.findingsDone();
@@ -2776,8 +2791,8 @@ export default class PrReview extends View {
     }
     if (kind === "outdated-head") {
       return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58).pt(12).gap(8).items_center().border_t(1).border_color(t.border).text_size(11)
-        .child(div().flex_none().font_bold().text_color(t.muted).child(L(`古い行のコメント（${row.count}）`, `Comments on outdated lines (${row.count})`)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(L("今の差分にない行に付いたもの。行番号はコメントしたときのもの", "On lines the diff no longer has; line numbers are from when they were written")));
+        .child(div().flex_none().font_bold().text_color(t.muted).child(row.away ? L(`差分に出ていない行のコメント（${row.count}）`, `Comments on lines not shown (${row.count})`) : L(`古い行のコメント（${row.count}）`, `Comments on outdated lines (${row.count})`)))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(row.away ? L("この PR で変わっていない行に付いたもの", "On lines this pull request didn't change") : L("今の差分にない行に付いたもの。行番号はコメントしたときのもの", "On lines the diff no longer has; line numbers are from when they were written")));
     }
     if (kind === "resolved") {
       const users = [...new Set(row.list.map((c) => `@${c.user}`))].join(", ");
@@ -2788,7 +2803,7 @@ export default class PrReview extends View {
           .child(ico("check", 12, t.ansi2))
           .child(div().flex_none().font_bold().child(L("解決済み", "Resolved")))
           .children(this.avatarsIn(row.list).map((p) => avatar(p, 14)))
-          .child(div().flex_1().min_w(0).truncate().child(`${row.old ? `${oldLine(row.list[0].line)} · ` : ""}${users} · ${L(`${row.list.length} 件`, `${row.list.length} comment${row.list.length === 1 ? "" : "s"}`)}`))
+          .child(div().flex_1().min_w(0).truncate().child(`${whereOld(row.old, row.list[0].line)}${users} · ${L(`${row.list.length} 件`, `${row.list.length} comment${row.list.length === 1 ? "" : "s"}`)}`))
           .child(div().flex_none().text_color(t.dim).child(row.open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"))));
     }
     if (kind === "finding-folded") {
@@ -2818,7 +2833,7 @@ export default class PrReview extends View {
         return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: chips });
       }
       const mine = kind === "draft";
-      const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${row.old ? `${oldLine(row.comment.line)} · ` : ""}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
+      const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${whereOld(row.old, row.comment.line)}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
       const indent = mine && row.draft.reply ? 24 : 0;
       if (mine) return this.commentBox(row, i, t, { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) });
       // A comment of yours: its Delete chip, red and asking once more after the first press.
@@ -3319,7 +3334,7 @@ export default class PrReview extends View {
       .child(v_flex().id("send-drafts").flex_none().max_h(180).gap(4).overflow_y_scrollbar()
         .children(drafts.map((d, i) => h_flex().id(`sd-${i}`).flex_none().gap(6).px(8).py(6).rounded(8).bg(t.surface).border(1).border_color(t.border)
           .child(v_flex().flex_1().min_w(0).gap(2)
-            .child(div().text_size(11).text_color(this.anchored(d) ? t.dim : t.blocked).truncate().child(`${d.path.split("/").pop()}:${d.line}${d.reply ? L(`・${d.to ?? ""} への返信`, ` · reply to ${d.to ?? ""}`) : ""}`))
+            .child(div().text_size(11).text_color(this.anchored(d) ? t.dim : t.blocked).truncate().child(`${d.path.split("/").pop()}${d.line != null ? `:${d.line}` : ""}${d.reply ? L(`・${d.to ?? ""} への返信`, ` · reply to ${d.to ?? ""}`) : ""}`))
             .child(div().truncate().text_color(t.foreground).child(d.body.split("\n")[0])))
           .child(div().id(`sdc-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを、ファイルと行つきでコピー", "Copy this draft, with its file and line")).on_click((_e, cx) => this.copyDrafts([d], cx)).child(ico("copy", 12, t.dim)))

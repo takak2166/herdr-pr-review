@@ -101,7 +101,7 @@ export async function prDetail(pr) {
   const [view, inline, found] = await Promise.all([
     gh(["pr", "view", pr.url, "--json", "body,commits,reviews,comments,statusCheckRollup,mergeable,mergeStateStatus"]),
     gh(["api", "--paginate", `repos/${pr.repo}/pulls/${pr.number}/comments?per_page=100`, "--jq",
-      ".[] | {id, reply: .in_reply_to_id, path, line: (.line // .original_line), side: (.side // \"RIGHT\"), outdated: (.line == null), user: .user.login, avatar: .user.avatar_url, body, at: .created_at}"]),
+      ".[] | {id, reply: .in_reply_to_id, path, line: (.line // .original_line), side: (.side // \"RIGHT\"), outdated: (.line == null and .subject_type != \"file\"), whole: (.subject_type == \"file\"), user: .user.login, avatar: .user.avatar_url, body, at: .created_at}"]),
     // Whether each thread is resolved, and the pictures of those who reviewed or commented: only GitHub's
     // GraphQL API says so (the first 100 threads).
     gh(["api", "graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]),

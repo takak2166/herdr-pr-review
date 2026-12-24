@@ -339,7 +339,7 @@ function commentsHere(v) {
 function outdatedHere(v) {
   const path = v.preview?.path;
   const roots = new Map();
-  for (const c of (v.detail?.threads ?? []).filter((x) => x.outdated && x.path === path)) {
+  for (const c of (v.detail?.threads ?? []).filter((x) => (x.outdated || x.whole) && x.path === path)) {
     const root = c.reply ?? c.id;
     if (!roots.has(root)) roots.set(root, []);
     roots.get(root).push(c);
@@ -392,8 +392,8 @@ export function pickLine(v, n) {
 const lineLabel = (start, end) => (end > start ? `L${start}–${end}` : `L${start}`);
 /** Someone's round picture (a file under the app's home). */
 export const avatar = (path, size) => image(path).size(size).flex_none().rounded(R.full);
-/** The line an outdated comment was written on (the diff and the preview no longer have it). */
-export const oldLine = (n) => L(`古い行 L${n}`, `Outdated L${n}`);
+/** The line an outdated comment was written on (the diff and the preview no longer have it); none: it is on the whole file. */
+export const oldLine = (n) => (n == null ? L("ファイル全体", "The whole file") : L(`古い行 L${n}`, `Outdated L${n}`));
 
 // ---- drawing -----------------------------------------------------------------------------------
 

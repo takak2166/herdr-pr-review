@@ -3,6 +3,32 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## v0.14.0 — 2026-12-24
+
+- Comments carry the GitHub picture of whoever wrote them, in the diff, the Markdown preview and
+  `Details`.
+- Comments on a file as a whole show before its lines, and those on unchanged lines the diff leaves
+  out after them. Neither was shown before.
+- A pull request opens at its newest commit, even when the list is minutes old. When it is pushed to
+  while you read, a line above the diff says so and `Load it` opens the new diff at the same file.
+- Drafts follow their line when a push moves it. What you wrote is no longer lost or mixed up around
+  sending: the review's summary is kept per pull request, the comment still open goes with the review,
+  what you write while it is being sent stays, and a reply that can't be sent is kept as a draft.
+- In the code view, the next and previous file keys and Viewed work on the file on screen.
+- Cmd+F works from the tests and the Markdown preview too: it goes to the diff and searches there.
+- Research's `must` has the strongest color, a vivid red, and `should` is yellow. `should` used to
+  stand out more.
+- Failures are told where they matter: what could not be read stays on screen, GitHub's own reason is
+  shown, and a review, edit or merge that fails after you moved to another pull request says so in a
+  notification.
+- `Ask` starts a new session when the earlier one's agent has exited, instead of typing the question
+  into its shell.
+- Fixes: long lines with Japanese and other wide characters scroll to their end; a missing newline at
+  the end of a file no longer splits a changed line's two sides; added, deleted and renamed files are
+  told apart in very large pull requests; a pane's width is kept when the drag ends over the diff; the
+  answer to F12 or Shift+F12 no longer moves the screen after you went elsewhere; two lookups on the
+  same commit no longer break each other.
+
 ## v0.13.0 — 2026-12-21
 
 - The lines a diff hides around a change are shown with a press, 20 at a time as on GitHub: the

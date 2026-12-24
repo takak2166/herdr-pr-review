@@ -43,7 +43,8 @@ export async function cloneOf(pr) {
 export async function ensureCommit(dir, pr) {
   const has = await exec("git", ["-C", dir, "cat-file", "-e", `${pr.sha}^{commit}`]);
   if (has.code === 0) return;
-  const got = await exec("git", ["-C", dir, "fetch", "--quiet", "--no-tags", "origin", `pull/${pr.number}/head`], { timeout: 120000 });
+  // The commit itself, not the pull request's branch: that may have been pushed over since.
+  const got = await exec("git", ["-C", dir, "fetch", "--quiet", "--no-tags", "origin", pr.sha], { timeout: 120000 });
   if (got.code !== 0) throw new Error(`${L("PR のコミットを取得できませんでした", "Could not fetch the pull request's commit")}: ${got.stderr.trim().split("\n")[0]}`);
 }
 

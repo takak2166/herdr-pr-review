@@ -397,6 +397,8 @@ export default class PrReview extends View {
     this.sizes = [];
     this.width = 300;
     this.note = null;
+    // When the diff shown was asked for: a list read before that says nothing of a newer head commit.
+    this.headAt = 0;
     this.diffBusy = false;
     this.compose = null;
     this.confirm = null;
@@ -781,6 +783,7 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => {
       // The Slack threads of the first-pass reviews: a local file, so it never holds the lists up.
       slackThreads().then((map) => { this.threads = map; cx.notify(); }, () => {});
+      const asked = Date.now();
       try {
         const tabs = this.tabs();
         const found = await Promise.all(tabs.map((t) => searchPrs(t.query, t.id.startsWith("my-") ? TAB_LIMIT : 100)));
@@ -789,8 +792,10 @@ export default class PrReview extends View {
         this.listError = null;
         this.relate();
         this.count();
-        // The picked one may have been merged meanwhile; otherwise it follows its new state.
-        if (this.picked) this.picked = this.all.get(this.picked.url) ?? this.picked;
+        // The picked one may have been merged meanwhile; otherwise it follows its new state, all but the head
+        // commit: the lines on screen are those of `sha`, and `latest` is what the head is now.
+        const now = this.picked && this.all.get(this.picked.url);
+        if (now) this.picked = { ...now, sha: this.picked.sha, latest: asked > this.headAt ? now.sha : this.picked.latest };
         if (!this.picked && this.shown().length) this.pick(this.groups()[0].rows[0].pr, cx);
         this.listAt = Date.now();
         save("lists", this.lists);
@@ -873,7 +878,8 @@ export default class PrReview extends View {
     }));
   }
 
-  pick(pr, cx) {
+  // Opens a pull request, at its file `file` when it has it, else at the first one not viewed.
+  pick(pr, cx, file = null) {
     this.keepUnsent();
     this.cols = [this.newCol()];
     this.colAt = 0;
@@ -899,6 +905,7 @@ export default class PrReview extends View {
     this.files = [];
     this.file = null;
     this.note = null;
+    this.headAt = Date.now();
     this.viewedOn = null;
     this.compose = null;
     this.confirm = null;
@@ -910,7 +917,11 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => {
       const still = () => this.picked?.url === pr.url;
       // What the agent found earlier for this head commit, if it was asked.
-      readResearch(pr).then((r) => { if (still() && r) { this.research = r; this.rebuild(); cx.notify(); } }, (e) => { if (still()) { this.researchError = String(e?.message ?? e); cx.notify(); } });
+      const readFound = (pr) => {
+        const now = () => still() && this.picked.sha === pr.sha;
+        readResearch(pr).then((r) => { if (now() && r) { this.research = r; this.rebuild(); cx.notify(); } }, (e) => { if (now()) { this.researchError = String(e?.message ?? e); cx.notify(); } });
+      };
+      readFound(pr);
       // The details and the diff arrive separately: one failing leaves the other.
       prDetail(pr).then((detail) => {
         if (!still()) return;
@@ -919,13 +930,16 @@ export default class PrReview extends View {
         this.rebuild();
         cx.notify();
       }, (e) => { if (still()) { this.note = String(e?.message ?? e); cx.notify(); } });
+      // The list may be minutes old: the head commit is asked for along with the diff.
+      const head = onePr(pr.url).then((x) => x.sha, () => pr.sha);
       // GitHub's Viewed marks come with the diff, so the first file shown is the first one not viewed.
       const viewed = viewedFiles(pr).then((v) => v, (e) => ({ error: String(e?.message ?? e) }));
       try {
         const diff = await prDiff(pr, (text) => { if (still()) { this.note = text; cx.notify(); } });
         if (!still()) return;
-        const v = await viewed;
+        const v = await viewed, sha = await head;
         if (!still()) return;
+        if (sha !== this.picked.sha) { this.picked = { ...this.picked, sha }; this.research = null; readFound(this.picked); }
         this.viewedOn = v.error ? null : { url: pr.url, id: v.id, viewed: v.viewed };
         this.diffText = diff;
         const lines = diff.split("\n");
@@ -934,9 +948,9 @@ export default class PrReview extends View {
           lines.length > MAX_LINES ? L(`差分が長いため、先頭 ${MAX_LINES.toLocaleString()} 行までを表示しています。続きは GitHub で見てください。`, `The diff is long: its first ${MAX_LINES.toLocaleString()} lines are shown. The rest is on GitHub.`) : null,
           v.error ? `${L("Viewed の印を GitHub から読めませんでした", "Could not read the Viewed marks from GitHub")}: ${v.error}` : null,
         ].filter(Boolean).join("\n") || null;
-        this.file = (this.files.find((f) => !this.isViewed(f)) ?? this.files[0])?.path ?? null;
+        this.file = (this.files.find((f) => f.path === file) ?? this.files.find((f) => !this.isViewed(f)) ?? this.files[0])?.path ?? null;
         this.rebuild();
-        this.warmGo(pr, cx);
+        this.warmGo(this.picked, cx);
       } catch (e) {
         if (still()) this.note = String(e?.message ?? e);
       }
@@ -3356,6 +3370,10 @@ export default class PrReview extends View {
     return v_flex().flex_1().min_w(0).h_full().min_h(0).bg(t.background)
       .child(this.head(t))
       .when(Boolean(this.note), (e) => e.child(div().px(16).py(6).flex_none().text_size(12).text_color(t.blocked).child(this.note)))
+      .when(Boolean(pr.latest) && pr.latest !== pr.sha && !this.diffBusy, (e) => e.child(h_flex().flex_none().px(16).py(6).gap(8).items_center().text_size(12).text_color(t.muted)
+        .child(div().min_w(0).truncate().child(L("この PR は、開いたあとに更新されています。表示しているのは更新前の差分です。", "This pull request was updated after you opened it. The diff shown is the one before.")))
+        .child(div().id("pr-again").flex_none().h(22).px(8).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.pick({ ...pr, sha: pr.latest }, cx, this.current()?.path); }).child(L("読み直す", "Load it")))))
       // A plain row: its panes fill its height (h_flex would centre them and let the diff collapse).
       .child(div().flex().flex_row().flex_1().min_h(0)
         .when(this.files.length > 0, (e) => e.child(this.filesPane(t)).child(this.grip(t, "files", 1)))

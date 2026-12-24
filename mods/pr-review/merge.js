@@ -136,7 +136,7 @@ export function rerunCi(v, pr, cx) {
   cx.notify();
   cx.spawn(async (cx) => {
     try {
-      const out = await gh(["api", `repos/${pr.repo}/actions/runs?head_sha=${pr.sha}&per_page=100`, "--jq", ".workflow_runs[] | {id, name, conclusion}"]);
+      const out = await gh(["api", `repos/${pr.repo}/actions/runs?head_sha=${pr.latest ?? pr.sha}&per_page=100`, "--jq", ".workflow_runs[] | {id, name, conclusion}"]);
       const runs = out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => FAILED.has(r.conclusion));
       if (!runs.length) {
         notify({ title: L("再実行できる CI がありません", "No CI to run again"), body: L("この commit で失敗した GitHub Actions はありません。ほかの CI のチェックは、その CI で再実行してください。", "No GitHub Actions run failed on this commit. Run other CI's checks again there."), level: "warning" });

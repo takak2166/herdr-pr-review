@@ -91,6 +91,9 @@ export async function searchPrs(query, limit = 100) {
   return { prs: prs.slice(0, limit), total };
 }
 
+/** A login as GitHub's two APIs both give it: an app's is "name[bot]" in one, "name" in the other. */
+export const plainLogin = (login) => String(login ?? "").replace(/\[bot\]$/, "");
+
 /** The parts of one pull request the list doesn't carry: its text, commits, reviews,
  *  conversation, checks, and the comments already on its lines. */
 export async function prDetail(pr) {
@@ -98,14 +101,20 @@ export async function prDetail(pr) {
   const [view, inline, found] = await Promise.all([
     gh(["pr", "view", pr.url, "--json", "body,commits,reviews,comments,statusCheckRollup,mergeable,mergeStateStatus"]),
     gh(["api", "--paginate", `repos/${pr.repo}/pulls/${pr.number}/comments?per_page=100`, "--jq",
-      ".[] | {id, reply: .in_reply_to_id, path, line: (.line // .original_line), side: (.side // \"RIGHT\"), outdated: (.line == null), user: .user.login, body, at: .created_at}"]),
-    // Whether each thread is resolved: only GitHub's GraphQL API says so (the first 100 threads).
+      ".[] | {id, reply: .in_reply_to_id, path, line: (.line // .original_line), side: (.side // \"RIGHT\"), outdated: (.line == null), user: .user.login, avatar: .user.avatar_url, body, at: .created_at}"]),
+    // Whether each thread is resolved, and the pictures of those who reviewed or commented: only GitHub's
+    // GraphQL API says so (the first 100 threads).
     gh(["api", "graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]),
   ]);
   const d = JSON.parse(view);
   const resolved = new Set();
-  for (const t of JSON.parse(found).data.repository.pullRequest.reviewThreads.nodes) if (t.isResolved) for (const c of t.comments.nodes) resolved.add(c.databaseId);
+  const { reviewThreads, reviews, comments } = JSON.parse(found).data.repository.pullRequest;
+  for (const t of reviewThreads.nodes) if (t.isResolved) for (const c of t.comments.nodes) resolved.add(c.databaseId);
+  const lines = inline.split("\n").filter(Boolean).map((line) => JSON.parse(line));
   return {
+    // Each commenter's picture, by login (plainLogin): its address on GitHub.
+    avatars: Object.fromEntries([...lines.map((c) => [c.user, c.avatar]), ...[...reviews.nodes, ...comments.nodes].map((c) => [c.author?.login, c.author?.avatarUrl])]
+      .filter(([login, url]) => login && url).map(([login, url]) => [plainLogin(login), url])),
     body: d.body ?? "",
     mergeable: d.mergeable ?? null,
     mergeState: d.mergeStateStatus ?? null,
@@ -113,7 +122,7 @@ export async function prDetail(pr) {
     reviews: (d.reviews ?? []).filter((r) => r.state !== "PENDING").map((r) => ({ user: r.author?.login ?? "", state: r.state, body: r.body ?? "", at: r.submittedAt })),
     comments: (d.comments ?? []).map((c) => ({ user: c.author?.login ?? "", body: c.body ?? "", at: c.createdAt })),
     checks: (d.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context ?? "", state: c.conclusion || c.state || c.status || "" })),
-    threads: inline.split("\n").filter(Boolean).map((line) => JSON.parse(line)).map((c) => ({ ...c, resolved: resolved.has(c.id) })),
+    threads: lines.map((c) => ({ ...c, resolved: resolved.has(c.id) })),
   };
 }
 
@@ -173,18 +182,31 @@ export function bodyParts(text) {
   return parts;
 }
 
-// Reads an uploaded picture once into IMAGES, named after its address with the extension its kind
-// calls for, and prints that file and what `file` says of it.
-const FETCH_IMAGE = `for f in "$2".*; do case "$f" in *.part) continue;; esac; [ -s "$f" ] && { echo "$f"; file -b "$f"; exit 0; }; done
+// Reads the picture at $1 once into the file $2 (`read`: the command that prints it), with the extension
+// its kind calls for, and prints that file and what `file` says of it. Two at once each have a part file ($).
+const fetchOnce = (read) => `for f in "$2".*; do case "$f" in *.part) continue;; esac; [ -s "$f" ] && { echo "$f"; file -b "$f"; exit 0; }; done
 mkdir -p "$(dirname "$2")" || exit 1
-gh api "$1" > "$2.part" || { rm -f "$2.part"; exit 1; }
-case "$(file -b --mime-type "$2.part")" in image/png) e=png;; image/jpeg) e=jpg;; image/gif) e=gif;; image/webp) e=webp;; *) echo "not a picture: $(file -b --mime-type "$2.part")" >&2; rm -f "$2.part"; exit 1;; esac
-mv "$2.part" "$2.$e" && echo "$2.$e" && file -b "$2.$e"`;
+${read} > "$2.$$.part" || { rm -f "$2.$$.part"; exit 1; }
+case "$(file -b --mime-type "$2.$$.part")" in image/png) e=png;; image/jpeg) e=jpg;; image/gif) e=gif;; image/webp) e=webp;; *) echo "not a picture: $(file -b --mime-type "$2.$$.part")" >&2; rm -f "$2.$$.part"; exit 1;; esac
+mv "$2.$$.part" "$2.$e" && echo "$2.$e" && file -b "$2.$e"`;
+
+const AVATARS = "data/pr-review/avatars";
+const avatarFiles = new Map();
+
+/** The pictures of commenters (`avatars`, prDetail's: login → address): login → its file under the app's
+ *  home (for `image()`). Each is read once and kept; one that can't be read is left out. */
+export async function avatarsOf(avatars) {
+  await Promise.all(Object.entries(avatars).filter(([login]) => !avatarFiles.has(login)).map(async ([login, url]) => {
+    const r = await exec("sh", ["-c", fetchOnce('curl -sfL --max-time 15 "$1"'), "sh", `${url}${url.includes("?") ? "&" : "?"}s=64`, `${appHome()}/${AVATARS}/${login}`]);
+    if (r.code === 0) avatarFiles.set(login, `${AVATARS}/${r.stdout.split("\n")[0].split("/").pop()}`);
+  }));
+  return Object.fromEntries(Object.keys(avatars).filter((login) => avatarFiles.has(login)).map((login) => [login, avatarFiles.get(login)]));
+}
 
 /** Uploaded picture `url`, read with the login once into IMAGES: `{ src, w, h }`, `src` under the
  *  app's home (for `image()`), the size as `file` reads it. */
 export async function imageFile(url) {
-  const r = await exec("sh", ["-c", FETCH_IMAGE, "sh", url, `${appHome()}/${IMAGES}/${url.split("/").slice(3).join("_")}`], { timeout: 60000 });
+  const r = await exec("sh", ["-c", fetchOnce('gh api "$1"'), "sh", url, `${appHome()}/${IMAGES}/${url.split("/").slice(3).join("_")}`], { timeout: 60000 });
   if (r.code !== 0) throw new Error((r.stderr.trim().split("\n")[0] || `exit ${r.code}`).slice(0, 200));
   const [file, kind = ""] = r.stdout.trim().split("\n");
   // The last "W x H" (a JPEG's density comes before its size).
@@ -244,7 +266,9 @@ export async function setViewed(prId, path, on) {
 
 const THREADS = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) { nodes { databaseId } } } } } } }`;
+    reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) { nodes { databaseId } } } }
+    reviews(last: 100) { nodes { author { login avatarUrl } } }
+    comments(last: 100) { nodes { author { login avatarUrl } } } } } }`;
 const REPLY = `mutation($review: ID!, $thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
 

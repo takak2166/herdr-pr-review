@@ -11,13 +11,13 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys } from "herdr";
 import * as fs from "fs/promises";
-import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imageFile } from "./github.js";
+import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imageFile, avatarsOf, plainLogin } from "./github.js";
 import { parseDiff, treeOrder } from "./diff.js";
 import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
 import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, warmGo, definitionBlock, blameLine, wordAt } from "./code.js";
-import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine } from "./preview.js";
+import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine, avatar } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
 import { ensureTests, showTests, testsPane, isGoTest, pressTestRow, wordDiff } from "./tests.js";
 import { loadMerge, rerunCi, mergePane } from "./merge.js";
@@ -400,6 +400,8 @@ export default class PrReview extends View {
     this.sending = false;
     this.sendError = null;
     this.threads = new Map();
+    // The pictures of those who commented on GitHub: login (plainLogin) → file.
+    this.avatars = {};
     // Resolved threads are folded; these (their first comments' ids) were opened.
     this.openResolved = new Set();
     // Research (research.js): what the agent found for the pull request shown, whether it is drawn
@@ -842,6 +844,14 @@ export default class PrReview extends View {
     if (this.sel?.side === "code") this.sel = null;
   }
 
+  // The pictures of those who wrote `list` (comments), each once.
+  avatarsIn(list) { return [...new Set(list.map((c) => this.avatars[plainLogin(c.user)]).filter(Boolean))]; }
+
+  // The details read from GitHub, and the pictures of those who commented, which come a moment later.
+  takeDetail(detail, cx) {
+    this.detail = detail;
+    cx.spawn(async (cx) => { this.avatars = { ...this.avatars, ...(await avatarsOf(detail.avatars)) }; cx.notify(); });
+  }
   // A pull request another screen asked for (the map's PR chips: `pr-review.open` = { url, at }).
   // Only a fresh ask counts, so a reload doesn't open it again. One not in the lists (merged, or
   // neither yours nor asked of you) is read on its own.
@@ -901,7 +911,7 @@ export default class PrReview extends View {
       // The details and the diff arrive separately: one failing leaves the other.
       prDetail(pr).then((detail) => {
         if (!still()) return;
-        this.detail = detail;
+        this.takeDetail(detail, cx);
         this.loadPics(pr, detail.body, cx);
         this.rebuild();
         cx.notify();
@@ -2777,6 +2787,7 @@ export default class PrReview extends View {
           .child(ico(row.open ? "chevron-down" : "chevron-right", 12, t.muted))
           .child(ico("check", 12, t.ansi2))
           .child(div().flex_none().font_bold().child(L("解決済み", "Resolved")))
+          .children(this.avatarsIn(row.list).map((p) => avatar(p, 14)))
           .child(div().flex_1().min_w(0).truncate().child(`${row.old ? `${oldLine(row.list[0].line)} · ` : ""}${users} · ${L(`${row.list.length} 件`, `${row.list.length} comment${row.list.length === 1 ? "" : "s"}`)}`))
           .child(div().flex_none().text_color(t.dim).child(row.open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"))));
     }
@@ -2817,7 +2828,7 @@ export default class PrReview extends View {
         .child(div().id(`comment-delete-${i}`).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium()
           .bg(armed ? t.ansi1 : "#00000000").text_color(armed ? t.background : t.ansi1).cursor_pointer().hover((s) => s.bg(armed ? t.ansi1 : t.ansi1 + "26"))
           .child(busy ? L("削除中", "Deleting") : armed ? L("もう一度", "Again") : L("削除", "Delete"))) : null;
-      return this.commentBox(row, i, t, { who: armed ? L("もう一度押すと GitHub からこのコメントを削除します（元に戻せません）", "Press again to delete this comment from GitHub (can't be undone)") : who,
+      return this.commentBox(row, i, t, { who: armed ? L("もう一度押すと GitHub からこのコメントを削除します（元に戻せません）", "Press again to delete this comment from GitHub (can't be undone)") : who, photo: this.avatarsIn([row.comment])[0],
         color: t.input, title: armed ? t.ansi1 : t.muted, bg: t.raised, indent, action: remove });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
@@ -2829,11 +2840,12 @@ export default class PrReview extends View {
   }
 
   // A comment, a draft or a finding in the diff: a box under its line, its heading and then its
-  // text as formatComment wrapped it. `indent` moves a reply in under what it answers.
-  commentBox(row, i, t, { who, color, title, bg, indent, action = null }) {
+  // text as formatComment wrapped it. `indent` moves a reply in under what it answers; `photo` is its writer's.
+  commentBox(row, i, t, { who, photo = null, color, title, bg, indent, action = null }) {
     return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58 + indent).py(4)
       .child(v_flex().w(this.commentWidth() - indent).flex_none().h_full().px(8).py(4).rounded(8).border(1).border_color(color).bg(bg).overflow_hidden()
         .child(h_flex().h(18).flex_none().gap(6).items_center()
+          .when(Boolean(photo), (el) => el.child(avatar(photo, 16)))
           .child(div().flex_1().min_w(0).text_size(11).font_bold().text_color(title).truncate().child(who))
           .when(Boolean(action), (el) => el.child(action)))
         .children(row.lines.map((line) => div().flex().flex_row().flex_none().h(COMMENT_LINE).whitespace_nowrap().overflow_hidden()
@@ -3260,7 +3272,7 @@ export default class PrReview extends View {
     const pr = this.picked, d = this.detail;
     if (!d) return div().p(16).text_size(12).text_color(t.dim).child(L("読み込み中…", "Loading…"));
     const entry = (i, who, what, text, color) => v_flex().flex_none().gap(2)
-      .child(h_flex().gap(6).text_size(11).child(div().font_bold().text_color(t.foreground).child(who)).when(Boolean(what), (el) => el.child(div().text_color(color ?? t.muted).child(what))))
+      .child(h_flex().gap(6).items_center().text_size(11).children(this.avatarsIn([{ user: who }]).map((p) => avatar(p, 16))).child(div().font_bold().text_color(t.foreground).child(who)).when(Boolean(what), (el) => el.child(div().text_color(color ?? t.muted).child(what))))
       .when(Boolean(text), (el) => el.child(div().text_color(t.foreground).child(TextView.markdown(`md-${pr.url}-${i}`, shownText(text, 4000)))));
     const outdated = d.threads.filter((c) => c.outdated).length;
     return v_flex().id("info-scroll").flex_1().min_h(0).overflow_y_scrollbar()

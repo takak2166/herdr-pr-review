@@ -390,6 +390,8 @@ export function pickLine(v, n) {
 }
 
 const lineLabel = (start, end) => (end > start ? `L${start}–${end}` : `L${start}`);
+/** Someone's round picture (a file under the app's home). */
+export const avatar = (path, size) => image(path).size(size).flex_none().rounded(R.full);
 /** The line an outdated comment was written on (the diff and the preview no longer have it). */
 export const oldLine = (n) => L(`古い行 L${n}`, `Outdated L${n}`);
 
@@ -662,13 +664,14 @@ function commentList(v, t, items, old) {
         .child(svg(`mods/pr-review/icons/${open ? "chevron-down" : "chevron-right"}.svg`).size(12).flex_none().text_color(t.muted))
         .child(svg("mods/pr-review/icons/check.svg").size(12).flex_none().text_color(t.ansi2))
         .child(div().flex_none().font_bold().child(L("解決済み", "Resolved")))
+        .children(v.avatarsIn(it.list).map((p) => avatar(p, 14)))
         .child(div().flex_1().min_w(0).truncate().child(`${users} · ${L(`${it.list.length} 件`, `${it.list.length} comment${it.list.length === 1 ? "" : "s"}`)}`))
         .child(div().flex_none().text_color(t.dim).child(open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"))));
       if (!open) return card;
     }
     return card
       .children(it.list.map((c, j) => v_flex().gap(2).when(j > 0, (el) => el.pl(8))
-        .child(h_flex().gap(6).items_center()
+        .child(h_flex().gap(6).items_center().children(v.avatarsIn([c]).map((p) => avatar(p, 16)))
           .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(`@${c.user}`))
           .children(own(c)))
         .child(md(`pv-t-${c.id}`, c.body))))

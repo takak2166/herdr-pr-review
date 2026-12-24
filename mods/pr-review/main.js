@@ -397,6 +397,8 @@ export default class PrReview extends View {
     this.sizes = [];
     this.width = 300;
     this.note = null;
+    // Why the details (text, comments, checks) of the pull request shown could not be read.
+    this.detailNote = null;
     // When the diff shown was asked for: a list read before that says nothing of a newer head commit.
     this.headAt = 0;
     // The review summaries written and not sent, by pull request (the one shown is in the editor).
@@ -498,9 +500,6 @@ export default class PrReview extends View {
         cx.notify();
       }
     });
-    this.readLists(cx);
-    // Whose comments can be deleted here: yours.
-    cx.spawn(async (cx) => { try { this.login = await viewerLogin(); cx.notify(); } catch {} });
   }
 
   // Keys (keys.json, `pr-review.<command>`) and `herdr-app do` reach the screen through here.
@@ -785,6 +784,8 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => {
       // The Slack threads of the first-pass reviews: a local file, so it never holds the lists up.
       slackThreads().then((map) => { this.threads = map; cx.notify(); }, () => {});
+      // Whose comments can be changed here: yours. Asked with each reading until it is known.
+      if (!this.login) viewerLogin().then((login) => { this.login = login; cx.notify(); }, () => {});
       const asked = Date.now();
       try {
         const tabs = this.tabs();
@@ -862,6 +863,22 @@ export default class PrReview extends View {
     this.detail = detail;
     cx.spawn(async (cx) => { this.avatars = { ...this.avatars, ...(await avatarsOf(detail.avatars)) }; cx.notify(); });
   }
+
+  // Reads a pull request's details again after something was sent, changed or deleted there, to show it.
+  // The write itself went through: a failure here says only that.
+  async readAgain(pr, cx) {
+    try {
+      const detail = await prDetail(pr);
+      if (this.picked?.url !== pr.url) return;
+      this.detailNote = null;
+      this.takeDetail(detail, cx);
+      this.rebuild();
+      cx.notify();
+    } catch (e) {
+      notify({ title: L("コメントを読み直せませんでした", "Could not read the comments again"), body: L(`${pr.repoName} #${pr.number} の画面は古いままです。開き直してください。`, `${pr.repoName} #${pr.number} still shows the old ones: open it again.`) + `\n${String(e?.message ?? e).slice(0, 160)}`, level: "warning" });
+    }
+  }
+
   // A pull request another screen asked for (the map's PR chips: `pr-review.open` = { url, at }).
   // Only a fresh ask counts, so a reload doesn't open it again. One not in the lists (merged, or
   // neither yours nor asked of you) is read on its own.
@@ -909,6 +926,7 @@ export default class PrReview extends View {
     this.files = [];
     this.file = null;
     this.note = null;
+    this.detailNote = null;
     this.headAt = Date.now();
     this.viewedOn = null;
     this.compose = null;
@@ -933,7 +951,7 @@ export default class PrReview extends View {
         this.loadPics(pr, detail.body, cx);
         this.rebuild();
         cx.notify();
-      }, (e) => { if (still()) { this.note = String(e?.message ?? e); cx.notify(); } });
+      }, (e) => { if (still()) { this.detailNote = String(e?.message ?? e); cx.notify(); } });
       // The list may be minutes old: the head commit is asked for along with the diff.
       const head = onePr(pr.url).then((x) => x.sha, () => pr.sha);
       // GitHub's Viewed marks come with the diff, so the first file shown is the first one not viewed.
@@ -1476,6 +1494,9 @@ export default class PrReview extends View {
     if (this.view === "tests" && !(this.tests?.scope === "file" && isGoTest(path))) this.view = "diff";
     this.file = path;
     this.diffAt = null;
+    // Its hidden lines could not be read (readFull): asked for again.
+    const file = this.current();
+    if (file?.full === false) { delete file.full; delete file.fullError; }
     this.rebuild();
     this.scrollDiff(0);
   }
@@ -1894,8 +1915,7 @@ export default class PrReview extends View {
       try {
         await deleteComment(pr, c.id);
         notify({ title: L("コメントを削除しました", "Comment deleted"), body: `${pr.repoName} #${pr.number} · ${c.path}:${c.line}`, level: "success" });
-        const detail = await prDetail(pr);
-        if (this.picked?.url === pr.url) this.detail = detail;
+        await this.readAgain(pr, cx);
       } catch (e) {
         notify({ title: L("コメントを削除できませんでした", "Could not delete the comment"), body: String(e?.message ?? e).slice(0, 200), level: "warning" });
       }
@@ -2180,10 +2200,11 @@ export default class PrReview extends View {
         await editComment(pr, c.edit, body);
         if (this.compose === c) { this.compose = null; this.editor.set_value(""); }
         notify({ title: L("コメントを書き換えました", "Comment edited"), body: `${pr.repoName} #${pr.number} · ${c.path}:${c.line}`, level: "success" });
-        const detail = await prDetail(pr);
-        if (this.picked?.url === pr.url) this.detail = detail;
+        await this.readAgain(pr, cx);
       } catch (e) {
-        if (this.compose === c) this.composeNote = `${L("書き換えられませんでした", "The comment was not changed")}: ${String(e?.message ?? e)}`;
+        const why = String(e?.message ?? e);
+        if (this.compose === c) this.composeNote = `${L("書き換えられませんでした", "The comment was not changed")}: ${why}`;
+        else notify({ title: L("コメントを書き換えられませんでした", "The comment was not changed"), body: `${pr.repoName} #${pr.number} · ${c.path}:${c.line}\n${why.slice(0, 200)}`, level: "warning" });
       }
       this.editing = false;
       this.rebuild();
@@ -2231,8 +2252,7 @@ export default class PrReview extends View {
         if (this.compose === c) { this.compose = null; this.editor.set_value(""); }
         if (draft) this.removeDrafts(pr.url, [draft]);
         notify({ title: L("返信を送りました", "Reply sent"), body: `${pr.repoName} #${pr.number} · ${c.to ?? ""}`, level: "success" });
-        const detail = await prDetail(pr);
-        if (this.picked?.url === pr.url) this.detail = detail;
+        await this.readAgain(pr, cx);
       } catch (e) {
         c.sending = false;
         // Its box was left meanwhile: what it said is kept as a draft (the draft it was, or a new one).
@@ -2419,9 +2439,12 @@ export default class PrReview extends View {
         notify({ title: event === "APPROVE" ? L("Approve しました", "Approved") : L("レビューを送信しました", "Review submitted"), body: L(`${pr.repoName} #${pr.number}（行コメント ${comments.length} 件・返信 ${replies.length} 件）`, `${pr.repoName} #${pr.number} (${comments.length} line comments, ${replies.length} replies)`), level: "info" });
         this.rebuild();
         this.readLists(cx);
+        this.readAgain(pr, cx);
       } catch (e) {
         // A write that errors may still have arrived: GitHub is the place to look before retrying.
-        this.sendError = `${String(e?.message ?? e)}${L("（届いたかどうかは GitHub で確かめてから、送り直してください）", " (check on GitHub whether it arrived before sending again)")}`;
+        const why = `${String(e?.message ?? e)}${L("（届いたかどうかは GitHub で確かめてから、送り直してください）", " (check on GitHub whether it arrived before sending again)")}`;
+        if (this.picked?.url === pr.url) this.sendError = why;
+        else notify({ title: L(`#${pr.number} へのレビューを送れませんでした`, `The review of #${pr.number} was not sent`), body: `${pr.repoName}: ${why.slice(0, 300)}`, level: "warning" });
       }
       this.sending = false;
       this.confirm = null;
@@ -3420,7 +3443,7 @@ export default class PrReview extends View {
     if (!pr) return v_flex().flex_1().min_w(0).h_full().bg(t.background).child(div().p(20).text_size(12).text_color(t.dim).child(L("左の一覧から PR を選ぶと、差分がここに出ます。", "Pick a pull request in the list on the left to see its diff here.")));
     return v_flex().flex_1().min_w(0).h_full().min_h(0).bg(t.background)
       .child(this.head(t))
-      .when(Boolean(this.note), (e) => e.child(div().px(16).py(6).flex_none().text_size(12).text_color(t.blocked).child(this.note)))
+      .when(Boolean(this.note || this.detailNote), (e) => e.child(div().px(16).py(6).flex_none().text_size(12).text_color(t.blocked).child([this.detailNote, this.note].filter(Boolean).join("\n"))))
       .when(Boolean(pr.latest) && pr.latest !== pr.sha && !this.diffBusy, (e) => e.child(h_flex().flex_none().px(16).py(6).gap(8).items_center().text_size(12).text_color(t.muted)
         .child(div().min_w(0).truncate().child(L("この PR は、開いたあとに更新されています。表示しているのは更新前の差分です。", "This pull request was updated after you opened it. The diff shown is the one before.")))
         .child(div().id("pr-again").flex_none().h(22).px(8).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))

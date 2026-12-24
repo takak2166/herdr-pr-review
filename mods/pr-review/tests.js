@@ -44,7 +44,11 @@ function stateOf(v, scope) {
 /** Shows the view in `scope` ("pr", "all", or "file" for the test file shown). */
 export function showTests(v, scope) {
   if (!v.picked) return;
-  stateOf(v, scope).scope = scope;
+  const s = stateOf(v, scope);
+  s.scope = scope;
+  // What could not be read is asked for again.
+  s.prError = null;
+  s.allError = null;
   v.view = "tests";
   v.testsRows = null;
 }

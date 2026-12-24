@@ -8,8 +8,16 @@ import * as fs from "fs/promises";
 
 export async function gh(args, timeout = 60000) {
   const r = await exec("gh", args, { timeout });
-  if (r.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")}: ${(r.stderr.trim().split("\n")[0] || `exit ${r.code}`).slice(0, 220)}`);
+  if (r.code !== 0) {
+    const said = (r.stderr.trim().split("\n")[0] || `exit ${r.code}`).slice(0, 220), why = whyOf(r.stdout).slice(0, 220);
+    throw new Error(`gh ${args.slice(0, 2).join(" ")}: ${said}${why && !said.includes(why) ? `: ${why}` : ""}`);
+  }
   return r.stdout;
+}
+
+// What a refusal's answer says beyond gh's own line ("Validation Failed"): its `errors`, or nothing.
+function whyOf(stdout) {
+  try { return (JSON.parse(stdout).errors ?? []).map((e) => (typeof e === "string" ? e : e.message ?? [e.resource, e.field, e.code].filter(Boolean).join(" "))).join("; "); } catch { return ""; }
 }
 
 const PR_FIELDS = `

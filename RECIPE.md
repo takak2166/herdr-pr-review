@@ -16,7 +16,7 @@ Left to right, all in the theme's colors (`canvas` behind, `surface` cards, `chr
 UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 
 1. **The list** (360px; 160–640, drag its edge, double-click for 360). Tabs `Review requests`
-   (`review-requested:@me`) and `My PRs` (`author:@me`), then any from `config.json`, each with its
+   (`review-requested:@me`), `My PRs` (`author:@me`) and `Local` (branches here), then any from `config.json`, each with its
    count. A filter box (hint drawn behind it while empty) and the order within groups (`Updated`,
    `Newest`, `Oldest`). A line: count, `Show/Hide N by bots`, the language switch, the agent switch (and its model's, when it has a choice), `Reload`.
    The list is always split into four groups, each under a heading (bold name, a count pill, a dim
@@ -105,6 +105,18 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   takes no comment. A merge commit and `Since` show only the files the pull request changes; the base's changes to
   those may be among them, and the line says so. Viewed is on the pull request's file as a whole, so one commit
   shows no marks. Commands `pr-review.next-commit`, `prev-commit`, `since-review`.
+- **Local** (`local.js`, `local.sh`): the branches here that moved in the last two weeks and differ from the default
+  branch, or have uncommitted changes: the clones under `~/ghq` and the repositories open in Herdr, with their
+  worktrees. One opens as a pull request does: its diff is from where it left the default branch to all that is in the
+  folder. Uncommitted changes and new files are made a commit on a temporary index that no branch leads to, so the
+  folder, its index and its branches stay as they are; they show as the last commit, `n file(s) not committed`. Viewed
+  marks are kept in localStorage, by each file's content. The folder shown is looked at every 15 seconds while the
+  window is visible, and a line above the diff says when it changed. In place of `Submit review`, `Hand to an agent`
+  sends the comments, each with its line's text, and what is written about the whole to an agent running in the folder
+  (`hc send`) or to a new one started there, asking it to fix them without committing, pushing or posting. The
+  comments stay on their lines, gray, until deleted; one edited can be handed over again; `Since` shows what changed
+  after that. No merge, CI or `Open on GitHub` here. Another mod opens a folder's branch with shared `pr-review.open`
+  = `{ dir, at }` (a pull request: `{ url, at }`).
 - **Viewed** is GitHub's own mark (`viewerViewedState`, `markFileAsViewed` / `unmarkFileAsViewed`),
   read when the pull request opens; marking the shown file goes on to the next one not viewed, in the code
   view too. There, this and the next and previous file keys pass over deleted files, which have no code to show.
@@ -287,7 +299,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   the Mac's language), `github.js` (`gh`: GraphQL search, `gh pr view` / `diff` with a per-file
   fallback for very large pull requests, review comments, Viewed marks, `submitReview`), `diff.js`
   (unified diff → rows; quoted and non-ASCII paths; tree order, then tests, generated files last), `part.js` (one commit's
-  changes, or those since your review), `highlight.js`
+  changes, or those since your review), `local.js` and `local.sh` (a branch here in a pull request's place), `handoff.js`
+  (its comments to an agent), `highlight.js`
   (a small per-language tokenizer), `code.js` (files, definitions, uses, blame from the local clone
   with `git show` / `git grep` / `git blame`), `tree.sh` (the head commit taken out of the clone's
   git objects into a cache folder, the five most recent kept), `research.js` and `research.sh` (the research: the

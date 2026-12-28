@@ -33,14 +33,22 @@ export function wordAt(text, start, end) {
   return NAME.test(word) ? word : null;
 }
 
+/** The diff between two commits of the clone `dir`, as GitHub writes one; of `paths` only when given. */
+export async function gitDiff(dir, from, to, paths = null) {
+  const r = await exec("git", ["-C", dir, "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-ext-diff", "--no-color", "-M", from, to, ...(paths ? ["--", ...paths] : [])], { timeout: 60000 });
+  if (r.code !== 0) throw new Error(`git diff: ${r.stderr.trim().split("\n")[0]}`);
+  return r.stdout;
+}
+
 // Where a pull request's repository is cloned, as ghq lays clones out (from the home folder).
 const clonePath = (pr) => `ghq/${hostOf(pr.url)}/${pr.repo}`;
 
 /** What to say when that clone is missing. */
 export const noClone = (pr) => L(`${pr.repo} のクローンが ~/${clonePath(pr)} にありません`, `No clone of ${pr.repo} at ~/${clonePath(pr)}`);
 
-/** The local clone of a pull request's repository, or null when there is none. */
+/** The local clone of a pull request's repository, or null when there is none. (A branch here is read in its own folder.) */
 export async function cloneOf(pr) {
+  if (pr.local) return pr.dir;
   const dir = `${home()}/${clonePath(pr)}`;
   return (await fs.exists(`${dir}/.git`)) ? dir : null;
 }

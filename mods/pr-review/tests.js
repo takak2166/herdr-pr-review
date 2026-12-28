@@ -100,7 +100,7 @@ async function readChanges(v, pr) {
   if (dir) await ensureCommit(dir, pr);
   let groups = [], h = [];
   if (files.length) {
-    const base = await mergeBase(pr);
+    const base = pr.baseSha ?? await mergeBase(pr);
     const heads = files.filter((f) => !f.deleted && isGoTest(f.path)).map((f) => f.path);
     const bases = files.filter((f) => !f.added).map((f) => f.from ?? f.path).filter(isGoTest);
     let b;

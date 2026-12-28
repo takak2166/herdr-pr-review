@@ -50,8 +50,8 @@ export function hostOf(url) {
   return host;
 }
 
-/** The address of the repository pull request `pr` is in. */
-export const repoUrl = (pr) => pr.url.replace(/\/pull\/\d+$/, "");
+/** The address of the repository pull request `pr` is in (of a branch here, its origin's, or null). */
+export const repoUrl = (pr) => (pr.local ? pr.web : pr.url.replace(/\/pull\/\d+$/, ""));
 
 /** `gh api` on the GitHub `host`. Always named: `gh api` alone asks its default host, so it would read
  *  from, or write to, a repository of the same name on another GitHub. */

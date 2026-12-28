@@ -3,8 +3,7 @@
 // moved: `line` and `side`, where comments go, are the line's place in the whole diff, and null when it
 // has none there any more (as on the rows expand.js shows, nothing can be put on such a line).
 
-import { exec } from "herdr";
-import { cloneOf, ensureCommit, noClone } from "./code.js";
+import { cloneOf, ensureCommit, gitDiff, noClone } from "./code.js";
 import { api, hostOf } from "./github.js";
 import { parseDiff } from "./diff.js";
 import { L } from "./i18n.js";
@@ -15,9 +14,7 @@ async function between(pr, from, to, paths = null) {
   const dir = await cloneOf(pr);
   if (dir) {
     for (const sha of [from.replace("^", ""), to]) await ensureCommit(dir, { sha });
-    const r = await exec("git", ["-C", dir, "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-ext-diff", "--no-color", "-M", from, to, ...(paths ? ["--", ...paths] : [])], { timeout: 60000 });
-    if (r.code !== 0) throw new Error(`git diff: ${r.stderr.trim().split("\n")[0]}`);
-    return parseDiff(r.stdout);
+    return parseDiff(await gitDiff(dir, from, to, paths));
   }
   const at = `repos/${pr.repo}/compare/${from}...${to}`;
   if ((await api(hostOf(pr.url), [at, "--jq", ".status"])).trim() === "diverged") throw new Error(L(`${noClone(pr)}。履歴が書き換えられた PR の差分を作れません。`, `${noClone(pr)}, so the changes of a rewritten history can't be told.`));

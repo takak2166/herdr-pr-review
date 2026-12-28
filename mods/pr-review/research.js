@@ -80,7 +80,7 @@ const SCHEMA = {
 };
 
 const dir = () => `${appHome()}/data/pr-review/research`;
-const fileOf = (pr) => `${dir()}/${pr.repo.replace("/", "__")}__${pr.number}__${pr.sha}.json`;
+const fileOf = (pr) => `${dir()}/${pr.repo.replace("/", "__")}__${pr.number ?? "local"}__${pr.sha}.json`;
 
 /** The research kept for the pull request's head commit, or null when there is none. */
 export async function readResearch(pr) {
@@ -100,7 +100,7 @@ export async function linkedDocs(pr, body) {
   for (const m of body.matchAll(DOC_LINK)) {
     if (docs.length >= MAX_DOCS) break;
     const [url, host, repo, ref, raw] = m;
-    if (host !== "github.com" && host !== hostOf(pr.url)) continue;
+    if (host !== "github.com" && (pr.local || host !== hostOf(pr.url))) continue;
     // GitHub shows a path with non-ASCII letters percent-encoded; people paste either.
     const path = /%[0-9A-Fa-f]{2}/.test(raw) ? decodeURIComponent(raw) : raw;
     if (docs.some((d) => hostOf(d.url) === host && d.repo === repo && d.ref === ref && d.path === path)) continue;

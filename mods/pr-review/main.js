@@ -9,10 +9,12 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
-import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys } from "herdr";
+import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys, window } from "herdr";
 import { hosts, hostOf, repoUrl, searchPrs, onePr, prDetail, prDiff, submitReview, postReply, setResolved, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imagesOf, avatarsOf, plainLogin } from "./github.js";
 import { parseDiff, treeOrder, expandTabs, MAX_LINES } from "./diff.js";
 import { partFiles } from "./part.js";
+import * as local from "./local.js";
+import { agentsIn, unsent, handoffPane } from "./handoff.js";
 import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
@@ -24,6 +26,13 @@ import { loadMerge, rerunCi, mergePane } from "./merge.js";
 
 // The lists are asked for again this often.
 const LIST_MS = 300000;
+// How often the folder of the branch shown is looked at for changes.
+const FOLDER_MS = 15000;
+// What a pull request is read with: github.js, or local.js for a branch in a folder here.
+const GITHUB = { prDetail, prDiff, viewedFiles, setViewed };
+const readerOf = (pr) => (pr.local ? local : GITHUB);
+// How it is called: "server #123", or "server fix/login" for a branch here.
+const nameOf = (pr) => `${pr.repoName} ${pr.local ? pr.head : `#${pr.number}`}`;
 // A diff longer than this many lines is cut (GitHub has the rest).
 // So is one file with more rows than the app's list takes (with any more, the whole screen can't be drawn).
 const MAX_ROWS = 10000;
@@ -46,6 +55,8 @@ const TABS = [
   { id: "requested", label: () => L("レビュー依頼", "Review requests"), query: "review-requested:@me" },
   { id: "mine", label: () => L("自分の PR", "My PRs"), query: "author:@me" },
 ];
+// The branches here (local.js): read on their own, not searched for on GitHub.
+const LOCAL = { id: "local", label: () => L("ローカル", "Local"), tip: () => L("PR を作る前の、この Mac のブランチ（直近 2 週間に動いたもの）。レビューして、コメントをエージェントに渡せます", "Branches on this Mac, before a pull request (moved in the last two weeks). Review one and hand the comments to an agent") };
 // The order within a group.
 const SORTS = [
   { id: "updated", label: () => L("更新順", "Updated") },
@@ -449,6 +460,8 @@ export default class PrReview extends View {
     this.file = null;
     this.split = load("split", false);
     this.drafts = load("drafts", {});
+    // When each branch here was last handed to an agent, and as it was then: its `myReview`, by address.
+    this.handed = load("handed", {});
     this.listError = null;
     // The login on each GitHub, by its host.
     this.logins = {};
@@ -570,6 +583,7 @@ export default class PrReview extends View {
     // A check loads the mod for real: it must not call GitHub.
     if (checking()) return;
     cx.timer.every(LIST_MS, (cx) => this.readLists(cx));
+    cx.timer.every(FOLDER_MS, (cx) => this.watchFolder(cx));
     this.readConfig(cx);
     this.readAgents(cx);
     cx.spawn(async (cx) => {
@@ -625,10 +639,10 @@ export default class PrReview extends View {
       // In the order the list draws them: group by group, a stack under its base.
       const prs = this.groups().flatMap(({ rows }) => rows.map((r) => r.pr));
       const to = prs[prs.findIndex((pr) => pr.url === this.picked?.url) + (c === "next" ? 1 : -1)];
-      if (to) this.pick(to, cx);
+      if (to) this.openPr(to, cx);
     } else if (c === "info" || c === "send") this.side = this.side === c ? null : c;
     // `merge`: the merge pane of your own pull request, opened or closed (as its button; merging stays a press).
-    else if (c === "merge" && this.picked?.mine) { this.side = this.side === "merge" ? null : "merge"; if (this.side === "merge") loadMerge(this, this.picked, cx); }
+    else if (c === "merge" && this.picked?.mine && !this.picked.local) { this.side = this.side === "merge" ? null : "merge"; if (this.side === "merge") loadMerge(this, this.picked, cx); }
     else if (c === "ask") this.pressAsk();
     // `ask-1`: asks the first of the questions "Ask" offers, as pressing it does.
     else if (/^ask-\d+$/.test(c)) { const p = this.prompts()[Number(c.slice(4)) - 1]; if (p && this.picked) this.ask(p, cx); }
@@ -636,7 +650,7 @@ export default class PrReview extends View {
     else if (c.startsWith("open-")) {
       // `open-<number>`: the loaded pull request of that number.
       const pr = [...this.all.values()].find((x) => String(x.number) === c.slice(5));
-      if (pr) this.pick(pr, cx);
+      if (pr) this.openPr(pr, cx);
     } else if (c === "next-comment" || c === "prev-comment") {
       // The next (or previous) inline comment from the last one jumped to, round to the other end.
       const at = this.stepRow((r) => r.kind === "thread" || r.kind === "draft", c === "next-comment" ? 1 : -1, this.jumped ?? -1);
@@ -647,7 +661,7 @@ export default class PrReview extends View {
     else if ((c === "next-finding" || c === "prev-finding") && this.view === "diff") this.stepFinding(c === "next-finding" ? 1 : -1);
     // `press-research`: what pressing the research button does (Shift+press: `research`).
     else if (c === "press-research" && this.picked) this.pressResearch(false, cx);
-    else if (c.startsWith("tab-")) this.setTab(c.slice(4));
+    else if (c.startsWith("tab-")) this.setTab(c.slice(4), cx);
     else if (/^lang-(ja|en|auto)$/.test(c)) this.setLanguage(c.slice(5), cx);
     else if (c === "config") this.readConfig(cx);
     // `agent-codex`: research with and ask that agent.
@@ -696,11 +710,16 @@ export default class PrReview extends View {
 
   // ---- the lists -----------------------------------------------------------
 
-  // Every tab: the two that are always there, then yours from config.json.
+  // Every tab: the three that are always there, then yours from config.json.
   tabs() {
-    return [...TABS, ...this.config.tabs.map((x, i) => ({ id: `my-${i}`, label: () => x.name, query: x.query, alert: x.alert === true }))];
+    return [...TABS, LOCAL, ...this.config.tabs.map((x, i) => ({ id: `my-${i}`, label: () => x.name, query: x.query, alert: x.alert === true }))];
   }
-  setTab(id) { if (this.tabs().some((t) => t.id === id)) { this.tab = id; save("tab", id); } }
+  setTab(id, cx) {
+    if (!this.tabs().some((t) => t.id === id)) return;
+    this.tab = id;
+    save("tab", id);
+    if (id === LOCAL.id) this.readLocal(cx);
+  }
   setSort(id) { this.sort = id; save("sort", id); }
 
   // The language: "ja", "en", or "auto" (the Mac's). Kept for the next start.
@@ -791,7 +810,7 @@ export default class PrReview extends View {
 
   // Which pull request another one is stacked on, and how deep, among everything loaded.
   relate() {
-    this.all = new Map(Object.values(this.lists).flat().map((pr) => [pr.url, pr]));
+    this.all = new Map(Object.values(this.lists).flat().filter((pr) => !pr.local).map((pr) => [pr.url, pr]));
     this.requested = new Set(this.lists.requested.map((pr) => pr.url));
     const byHead = new Map([...this.all.values()].map((pr) => [`${repoUrl(pr)}\n${pr.head}`, pr]));
     this.parent = new Map();
@@ -804,6 +823,7 @@ export default class PrReview extends View {
 
   // What to do with a pull request now, and why: [group id, reason].
   triage(pr) {
+    if (pr.local) return agentsIn(pr.dir).some((a) => a.status === "working") ? ["wait", L("エージェントが作業中", "an agent is working on it")] : ["read", L("PR を作る前のブランチ", "a branch before its pull request")];
     if (pr.mine) {
       if (pr.draft) return ["watch", L("自分の Draft", "your draft")];
       if (failing(pr)) return ["act", L("自分の PR のチェックが失敗している", "your pull request's checks failed")];
@@ -832,7 +852,7 @@ export default class PrReview extends View {
         : key === "ci" ? (value === "failing" ? failing(pr) : value === "passing" ? pr.ci === "SUCCESS" : false)
         : key === "author" ? pr.author.toLowerCase() === value.replace(/^@/, "")
         : key === "repo" ? pr.repo.toLowerCase().includes(value)
-        : `${pr.title}\n${pr.number}\n${pr.repo}\n${pr.author}`.toLowerCase().includes(key ? word : value);
+        : `${pr.title}\n${pr.number ?? pr.head}\n${pr.repo}\n${pr.author}`.toLowerCase().includes(key ? word : value);
       if (!ok) return false;
     }
     return true;
@@ -869,13 +889,14 @@ export default class PrReview extends View {
   readLists(cx) {
     if (this.loading) return;
     this.loading = true;
+    if (this.tab === LOCAL.id) this.readLocal(cx);
     cx.notify();
     cx.spawn(async (cx) => {
       // The Slack threads of the first-pass reviews: a local file, so it never holds the lists up.
       slackThreads().then((map) => { this.threads = map; cx.notify(); }, () => {});
       const asked = Date.now();
       try {
-        const tabs = this.tabs(), on = await hosts(), failed = [];
+        const tabs = this.tabs().filter((t) => t.query), on = await hosts(), failed = [];
         // Whose comments can be changed here: yours. Asked with each reading until it is known.
         for (const host of on) if (!this.logins[host]) viewerLogin(host).then((login) => { this.logins[host] = login; cx.notify(); }, () => {});
         // A GitHub that can't be read keeps the pull requests it had; the others are read all the same.
@@ -883,7 +904,7 @@ export default class PrReview extends View {
           failed.push(`${host}: ${String(e?.message ?? e)}`);
           return tabs.map((t) => { const prs = (this.lists[t.id] ?? []).filter((pr) => hostOf(pr.url) === host); return { prs, total: prs.length }; });
         })));
-        this.lists = Object.fromEntries(tabs.map((t, i) => [t.id, found.flatMap((of) => of[i].prs)]));
+        this.lists = { ...Object.fromEntries(tabs.map((t, i) => [t.id, found.flatMap((of) => of[i].prs)])), local: this.lists.local ?? [] };
         this.totals = Object.fromEntries(tabs.map((t, i) => [t.id, found.reduce((n, of) => n + of[i].total, 0)]));
         this.listError = failed.length ? failed.join("\n") : null;
         this.relate();
@@ -892,12 +913,13 @@ export default class PrReview extends View {
         // and `latest` is what the head is now. In no list (approved, merged, opened from the map), it is asked
         // for by itself. What was said on it and its checks are read again when they changed, but not after a push:
         // GitHub then gives the comments' lines as they are in the new diff, not in the one on screen.
-        const was = this.picked, now = was && (this.all.get(was.url) ?? await onePr(was.url).catch(() => null));
+        // (A branch here is looked at by itself: watchFolder.)
+        const was = this.picked, now = was && !was.local && (this.all.get(was.url) ?? await onePr(was.url).catch(() => null));
         if (now && this.picked?.url === was.url) {
           this.picked = { ...now, sha: this.picked.sha, latest: asked > this.headAt ? now.sha : this.picked.latest };
           if (now.sha === this.picked.sha && (now.updatedAt !== was.updatedAt || now.ci !== was.ci)) this.readAgain(this.picked, cx);
         }
-        if (!this.picked && this.shown().length) this.pick(this.groups()[0].rows[0].pr, cx);
+        if (!this.picked && this.shown().length) this.openPr(this.groups()[0].rows[0].pr, cx);
         this.listAt = Date.now();
         save("lists", this.lists);
       } catch (e) {
@@ -908,7 +930,46 @@ export default class PrReview extends View {
     });
   }
 
+  // The branches here, those of the repositories open in Herdr among them.
+  readLocal(cx) {
+    if (this.readingLocal) return;
+    this.readingLocal = true;
+    const open = new Set(panes().filter((p) => p.cwd && p.terminal && !p.terminal.includes("/")).map((p) => p.cwd));
+    cx.spawn(async (cx) => {
+      try { this.lists.local = await local.branches([...open]); save("lists", this.lists); }
+      catch (e) { notify({ title: L("ローカルのブランチを読めませんでした", "Could not read the branches here"), body: String(e?.message ?? e).slice(0, 200), level: "warning" }); }
+      this.readingLocal = false;
+      cx.notify();
+    });
+  }
+
+  // Whether the folder of the branch shown changed since it was read: then it says so (`latest`), as for a push.
+  watchFolder(cx) {
+    const pr = this.picked;
+    if (!pr?.local || pr.latest || this.diffBusy || !window()?.visible) return;
+    cx.spawn(async (cx) => {
+      // (A folder that is gone meanwhile is told when it is opened again.)
+      const now = await local.glance(pr.dir).catch(() => null);
+      if (now && now.stamp !== pr.stamp && this.picked === pr) { pr.latest = now.stamp; cx.notify(); }
+    });
+  }
+
   // ---- one pull request ----------------------------------------------------
+
+  // Opens a pull request of the lists, or a branch here as its folder is now.
+  openPr(pr, cx) { if (pr.local) this.openFolder(pr.dir, cx); else this.pick(pr, cx); }
+  openFolder(dir, cx, file = null) {
+    const opening = (this.opening = {});
+    cx.spawn(async (cx) => {
+      try {
+        const pr = await local.branchAt(dir);
+        if (this.opening === opening) this.pick({ ...pr, myReview: this.handed[pr.url] ?? null }, cx, file);
+      } catch (e) {
+        notify({ title: L("ブランチを開けませんでした", "Could not open the branch"), body: String(e?.message ?? e).slice(0, 200), level: "warning" });
+      }
+      cx.notify();
+    });
+  }
 
   // A column of the code view, empty: its file, place, marks, uses, history and search.
   newCol() {
@@ -959,6 +1020,7 @@ export default class PrReview extends View {
   // The details read from GitHub, and the pictures of those who commented, which come a moment later.
   takeDetail(pr, detail, cx) {
     this.detail = detail;
+    if (pr.local) return;
     cx.spawn(async (cx) => {
       const avatars = await avatarsOf(hostOf(pr.url), detail.avatars);
       if (this.picked?.url === pr.url) { this.avatars = avatars; cx.notify(); }
@@ -996,13 +1058,15 @@ export default class PrReview extends View {
     }
   }
 
-  // A pull request another screen asked for (the map's PR chips: `pr-review.open` = { url, at }).
+  // A pull request another screen asked for (the map's PR chips: `pr-review.open` = { url, at }, or { dir, at }).
   // Only a fresh ask counts, so a reload doesn't open it again. One not in the lists (merged, or
   // neither yours nor asked of you) is read on its own.
   openAsked(cx) {
     const ask = shared("pr-review.open");
     if (!ask || ask.at <= (this.openedAt ?? 0) || Date.now() - ask.at >= 60000) return;
     this.openedAt = ask.at;
+    // (`dir`: a folder, for its branch.)
+    if (ask.dir) { cx.timer.after(0, (cx) => this.openFolder(ask.dir, cx)); return; }
     // Picked after this render: picking makes input states and scroll handles, which a render can't.
     cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
       try {
@@ -1016,6 +1080,7 @@ export default class PrReview extends View {
 
   // Opens a pull request, at its file `file` when it has it, else at the first one not viewed.
   pick(pr, cx, file = null) {
+    this.opening = null;
     this.keepUnsent();
     this.askLines = [];
     if (this.picked) this.summaries[this.picked.url] = this.reviewBody.value();
@@ -1051,7 +1116,7 @@ export default class PrReview extends View {
     this.compose = null;
     this.confirm = null;
     this.sendError = null;
-    if (this.side === "merge") { if (pr.mine) loadMerge(this, pr, cx); else this.side = null; }
+    if (this.side === "merge") { if (pr.mine && !pr.local) loadMerge(this, pr, cx); else this.side = null; }
     this.diffBusy = true;
     this.rebuild();
     cx.notify();
@@ -1064,7 +1129,7 @@ export default class PrReview extends View {
       };
       readFound(pr);
       // The details and the diff arrive separately: one failing leaves the other.
-      prDetail(pr).then((detail) => {
+      readerOf(pr).prDetail(pr).then((detail) => {
         if (!still()) return;
         this.takeDetail(pr, detail, cx);
         this.loadPics(pr, detail.body, cx);
@@ -1072,11 +1137,11 @@ export default class PrReview extends View {
         cx.notify();
       }, (e) => { if (still()) { this.detailNote = String(e?.message ?? e); cx.notify(); } });
       // The list may be minutes old: its state now, with the head commit, is asked for along with the diff.
-      const fresh = onePr(pr.url).catch(() => null);
+      const fresh = pr.local ? null : onePr(pr.url).catch(() => null);
       // GitHub's Viewed marks come with the diff, so the first file shown is the first one not viewed.
-      const viewed = viewedFiles(pr).then((v) => v, (e) => ({ error: String(e?.message ?? e) }));
+      const viewed = readerOf(pr).viewedFiles(pr).then((v) => v, (e) => ({ error: String(e?.message ?? e) }));
       try {
-        const diff = await prDiff(pr, (text) => { if (still()) { this.note = text; cx.notify(); } });
+        const diff = await readerOf(pr).prDiff(pr, (text) => { if (still()) { this.note = text; cx.notify(); } });
         if (!still()) return;
         const v = await viewed, now = await fresh;
         if (!still()) return;
@@ -1151,6 +1216,7 @@ export default class PrReview extends View {
       .when(on, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(tip).on_click((_e, cx) => { go(cx); cx.notify(); })).child(ico(icon, 12, t.muted));
     const since = () => {
       const k = list.findIndex((c) => c.oid === this.picked.myReview.sha), at = ago(this.picked.myReview.at), after = list.slice(k + 1);
+      if (this.picked.local) return L(`エージェントに渡したとき（${at}）から変わったところ`, `What changed since you handed it to the agent (${at})`);
       const mixed = k < 0 || after.some((c) => c.merge) ? L("（ベースの変更が混ざることがあります）", " (the base's changes may be among them)") : "";
       return (k < 0 ? L(`前回のレビュー（${at}）以降。履歴が書き換えられています`, `Since your review (${at}). The history was rewritten`)
         : L(`前回のレビュー（${at}）以降のコミット ${after.length} 件`, `${after.length} commit(s) since your review (${at})`)) + mixed;
@@ -1664,10 +1730,12 @@ export default class PrReview extends View {
     if (b.error) return base.child(b.error);
     if (b.none) return base.child(L("この行の履歴はありません", "No history for this line"));
     // A commit of this pull request is said so: it is the change under review.
+    if (this.picked.changed && b.sha === this.picked.sha) return base.child(L("コミットしていない変更", "Not committed"));
     const ours = (this.detail?.commits ?? []).some((c) => b.sha.startsWith(c.oid));
     const url = `${repoUrl(this.picked)}/commit/${b.sha}`;
-    const label = `${b.author}, ${ago(b.at)} • ${ours ? L("この PR ・ ", "this PR · ") : ""}${b.summary}`;
-    if (inList) return base.child(`${b.sha.slice(0, 7)} ${label}`);
+    const label = `${b.author}, ${ago(b.at)} • ${ours ? (this.picked.local ? L("このブランチ ・ ", "this branch · ") : L("この PR ・ ", "this PR · ")) : ""}${b.summary}`;
+    // (GitHub may not have a commit of a branch here.)
+    if (inList || (this.picked.local && (ours || !this.picked.web))) return base.child(`${b.sha.slice(0, 7)} ${label}`);
     return base.cursor_pointer().hover((s) => s.text_color(t.muted)).tooltip(`${b.sha.slice(0, 7)} ${b.summary}\n${b.author} · ${new Date(b.at).toLocaleString(L("ja-JP", "en-US"))}\n${L("クリックで GitHub のコミットを開く", "Click to open the commit on GitHub")}`)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); })
@@ -2017,7 +2085,7 @@ export default class PrReview extends View {
     const marking = !v.viewed.has(file.path), pr = this.picked;
     if (marking) v.viewed.add(file.path); else v.viewed.delete(file.path);
     cx?.spawn(async (cx) => {
-      try { await setViewed(pr, v.id, file.path, marking); }
+      try { await readerOf(pr).setViewed(pr, v.id, file.path, marking); }
       catch (e) {
         if (marking) v.viewed.delete(file.path); else v.viewed.add(file.path);
         notify({ title: L("Viewed の印を GitHub に送れませんでした", "Could not send the Viewed mark to GitHub"), body: String(e?.message ?? e).slice(0, 200), level: "warning" });
@@ -2729,7 +2797,7 @@ export default class PrReview extends View {
     const finding = this.compose.finding ? { finding: this.compose.finding } : {};
     // What the line says: the draft stays with it when a push moves it (placeDrafts).
     const text = this.whole.find((f) => f.path === path)?.rows.find((r) => r.line === line && r.side === side)?.text;
-    if (index == null) list.push({ path, line, side, body, ...(text != null ? { text } : {}), ...range, ...(reply ? { reply, to } : {}), ...finding }); else list[index] = { ...list[index], body };
+    if (index == null) list.push({ path, line, side, body, ...(text != null ? { text } : {}), ...range, ...(reply ? { reply, to } : {}), ...finding }); else list[index] = { ...list[index], body, handed: undefined };
     save("drafts", this.drafts);
     if (this.compose.finding) this.openFindings.delete(this.compose.finding);
     this.compose = null;
@@ -2752,7 +2820,7 @@ export default class PrReview extends View {
       try {
         const r = await runResearch(pr, job);
         if (this.picked?.url === pr.url) { this.research = r; this.showResearch = true; save("show-research", true); this.rebuild(); }
-        notify({ title: L("下調べが終わりました", "Research done"), body: L(`${pr.repoName} #${pr.number}: ${r.findings.length} 件`, `${pr.repoName} #${pr.number}: ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`), level: "info" });
+        notify({ title: L("下調べが終わりました", "Research done"), body: L(`${nameOf(pr)}: ${r.findings.length} 件`, `${nameOf(pr)}: ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`), level: "info" });
       } catch (e) {
         const why = String(e?.message ?? e);
         if (this.picked?.url === pr.url) this.researchError = why;
@@ -2785,22 +2853,27 @@ export default class PrReview extends View {
       ...(f.sources.length ? [`${L("根拠", "Grounds")}: ${f.sources.join(" · ")}`] : []),
     ].join("\n");
     const pr = this.picked;
-    const text = list.length === 1 ? one(list[0]) : [`${pr.repo}#${pr.number} ${pr.title}\n${pr.url}`, ...list.map(one)].join("\n\n");
+    const text = list.length === 1 ? one(list[0]) : [this.copyHead(pr), ...list.map(one)].join("\n\n");
     cx.write_to_clipboard(text);
     notify({ title: L("コピーしました", "Copied"), body: L(`下調べ ${list.length} 件`, `${list.length} finding${list.length === 1 ? "" : "s"}`), level: "info", timeout: 2000 });
   }
+
+  // Where a draft is, in words: its file and lines.
+  draftHead(d) {
+    return `${d.path}${d.line == null ? "" : `:${d.startLine != null ? `${d.startLine}–` : ""}${d.line}`}${d.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}${d.reply ? L(`（${d.to ?? ""} への返信）`, ` (reply to ${d.to ?? ""})`) : ""}`;
+  }
+
+  // What copied findings and drafts are of.
+  copyHead(pr) { return pr.local ? `${nameOf(pr)}\n${pr.dir}` : `${pr.repo}#${pr.number} ${pr.title}\n${pr.url}`; }
 
   // Copies your drafts as text, each headed by its file and lines, to paste elsewhere (Slack, a chat
   // with an agent). Several are preceded by the pull request, and go in file and line order.
   copyDrafts(list, cx) {
     if (!list.length) return;
-    const one = (d) => [
-      `${d.path}${d.line == null ? "" : `:${d.startLine != null ? `${d.startLine}–` : ""}${d.line}`}${d.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}${d.reply ? L(`（${d.to ?? ""} への返信）`, ` (reply to ${d.to ?? ""})`) : ""}`,
-      d.body,
-    ].join("\n");
+    const one = (d) => `${this.draftHead(d)}\n${d.body}`;
     const pr = this.picked;
     const sorted = [...list].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
-    const text = list.length === 1 ? one(list[0]) : [`${pr.repo}#${pr.number} ${pr.title}\n${pr.url}`, ...sorted.map(one)].join("\n\n");
+    const text = list.length === 1 ? one(list[0]) : [this.copyHead(pr), ...sorted.map(one)].join("\n\n");
     cx.write_to_clipboard(text);
     notify({ title: L("コピーしました", "Copied"), body: L(`下書き ${list.length} 件`, `${list.length} draft${list.length === 1 ? "" : "s"}`), level: "info", timeout: 2000 });
   }
@@ -2840,6 +2913,22 @@ export default class PrReview extends View {
     if (c?.index != null) { const at = left.indexOf(list[c.index]); c.index = at < 0 ? null : at; }
     if (left.length) this.drafts[url] = left; else delete this.drafts[url];
     save("drafts", this.drafts);
+  }
+
+  // Drafts of a branch here that went to an agent (handoff.js): they stay on their lines, marked so, and what changes from
+  // here on is what changed "since".
+  handedOver(pr, drafts, summary) {
+    const at = new Date().toISOString();
+    for (const d of drafts) d.handed = at;
+    save("drafts", this.drafts);
+    this.handed[pr.url] = { state: "COMMENTED", at, sha: pr.sha };
+    save("handed", this.handed);
+    if (this.summaries[pr.url] === summary) delete this.summaries[pr.url];
+    if (this.picked?.url !== pr.url) return;
+    this.picked.myReview = this.handed[pr.url];
+    if (this.reviewBody.value() === summary) this.reviewBody.set_value("");
+    this.side = null;
+    this.rebuild();
   }
 
   // Sends everything written on this pull request as one review. The first press arms it;
@@ -2896,9 +2985,10 @@ export default class PrReview extends View {
 
   // An agent's session about this pull request, in a tab shown on the right.
   // The tab of this pull request's session, while it runs (closing the pane leaves it running).
+  chatName(pr) { return `${pr.local ? nameOf(pr) : `${pr.repoName}#${pr.number}`}${CHAT_SUFFIX}`; }
   chatTab(pr = this.picked) {
     if (!pr) return null;
-    const names = [`${pr.repoName}#${pr.number}${CHAT_SUFFIX}`, `${pr.repoName}#${pr.number}${OLD_CHAT_SUFFIX}`];
+    const names = [this.chatName(pr), `${pr.repoName}#${pr.number}${OLD_CHAT_SUFFIX}`];
     const tabs = spaces().flatMap((sp) => sp.tabs).filter((x) => names.includes(x.name));
     return tabs.find((x) => x.status) ?? tabs[0] ?? null;
   }
@@ -2924,13 +3014,12 @@ export default class PrReview extends View {
     const pr = this.picked;
     const text = [...this.askLines.map((x) => `${x.at}${x.note ? L(`（${x.note}）`, ` (${x.note})`) : ""}\n${x.code}`), preset.ask].join("\n\n");
     this.askLines = [];
-    const name = `${pr.repoName}#${pr.number}${CHAT_SUFFIX}`;
     const tab = this.chatTab(pr);
     this.askOpen = false;
-    run("layout.show", { id: "review-chat" });
     if (tab && this.chatAlive(tab)) {
       // The running session already knows the pull request: the question goes into it as the next
       // message. `hc send` waits while something you typed there is still unsent.
+      run("layout.show", { id: "review-chat" });
       run("tab.select", { id: tab.id });
       const its = panes().filter((p) => p.tab === tab.id && p.terminal), terminal = (its.find((p) => p.status) ?? its[0])?.terminal;
       if (!terminal) { notify({ title: L("質問を送れませんでした", "Could not send the question"), body: L(`${tab.name} のタブに端末が見つかりません。`, `The ${tab.name} tab has no terminal.`), level: "warning" }); return; }
@@ -2941,13 +3030,21 @@ export default class PrReview extends View {
       return;
     }
     cx.spawn(async () => {
-      const folder = (await cloneOf(pr)) ?? home();
-      const task = L(
+      const task = pr.local ? L(
+        `${text}\n\nフォルダ: ${pr.dir}\nブランチ: ${pr.head}（${pr.base} から ${pr.baseSha.slice(0, 7)} で分かれたもの。PR はまだありません）\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、コミットはしないでください。まず git status と git diff ${pr.baseSha.slice(0, 7)} で変更を確かめてください。`,
+        `${text}\n\nFolder: ${pr.dir}\nBranch: ${pr.head} (left ${pr.base} at ${pr.baseSha.slice(0, 7)}; no pull request yet)\n\nOnly read: don't switch branches, change files or commit. Start with git status and git diff ${pr.baseSha.slice(0, 7)}.`) : L(
         `${text}\n\nPR: ${pr.url}\n題: ${pr.title}\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、GitHub への投稿（コメント・レビュー・マージ）はしないでください。まず gh pr view と gh pr diff で内容を確かめてください。`,
         `${text}\n\nPR: ${pr.url}\nTitle: ${pr.title}\n\nOnly read: don't switch branches, change files, or post to GitHub (comments, reviews, merges). Start with gh pr view and gh pr diff.`);
-      this.askedAt[name] = Date.now();
-      run("tab.new", { name, folder, argv: this.agentArgv(), task });
+      this.startChat(pr, (await cloneOf(pr)) ?? home(), task, cx);
     });
+  }
+
+  // A new session about it, in a tab shown on the right, with `task` as its first message.
+  startChat(pr, folder, task, cx) {
+    const name = this.chatName(pr);
+    run("layout.show", { id: "review-chat" });
+    this.askedAt[name] = Date.now();
+    run("tab.new", { name, folder, argv: this.agentArgv(), task });
     // Once the tab exists, the pane is shown again: nothing else may have closed it meanwhile.
     cx.timer.after(600, () => run("layout.show", { id: "review-chat" }));
   }
@@ -2997,36 +3094,39 @@ export default class PrReview extends View {
       const [mark, ciText, ciColor] = ciOf(pr);
       const base = this.parent.get(pr.url);
       const decision = decisionOf(pr);
+      // The open pull request a branch here has already.
+      const of = pr.local ? [...this.all.values()].find((x) => x.repo === pr.repo && x.head === pr.head) : null;
       return h_flex().id(`pr-${pr.url}`).flex_none().pl(8 + depth * 16).pr(8).py(6).gap(6).items_start().rounded(8)
         .when(on, (el) => el.bg(t.selected)).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(`${g.label()}: ${reason}`)
-        .on_click((_e, cx) => { this.pick(pr, cx); })
+        .on_click((_e, cx) => { this.openPr(pr, cx); })
         .when(depth > 0, (el) => el.child(div().pt(2).flex_none().child(ico("corner-down-right", 12, t.dim))))
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(div().text_size(12).text_color(pr.draft || group === "watch" ? t.muted : t.foreground).child(pr.title))
           .child(h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
-            .child(h_flex().min_w(0).gap(4).child(div().min_w(0).truncate().child(pr.repoName)).child(div().flex_none().child(`#${pr.number}`)))
-            .child(div().min_w(0).truncate().child(pr.author))
+            .child(h_flex().min_w(0).gap(4).child(div().min_w(0).truncate().child(pr.repoName)).child(pr.local ? div().min_w(0).truncate().child(pr.head) : div().flex_none().child(`#${pr.number}`)))
+            .child(pr.local ? div().flex_none().child(of ? `#${of.number}` : "") : div().min_w(0).truncate().child(pr.author))
             // Set in under its base, the base needs no saying; standing alone, it does.
             .when(Boolean(base) && depth === 0, (el) => el.child(div().flex_none().text_color(t.muted).child(`${L("ベース", "base")}: #${base?.number}`)))
             .when(pr.draft, (el) => el.child(div().flex_none().px(4).rounded(4).bg(t.raised).child("Draft")))
-            .when((this.drafts[pr.url] ?? []).length > 0, (el) => el.child(ico("pencil", 12, t.accent)))
+            .when(unsent(this.drafts[pr.url] ?? []).length > 0, (el) => el.child(ico("pencil", 12, t.accent)))
             .when(this.threads.has(pr.url), (el) => el.child(image("mods/pr-review/slack.svg").w(11).h(11).flex_none()))
             .child(div().flex_1())
             .when(Boolean(decision), (el) => el.child(div().flex_none().text_color(t[decision[1]]).child(decision[0])))
-            .child(div().id(`ci-${pr.url}`).flex_none().tooltip(ciText).child(ico(mark, 12, t[ciColor])))
+            .when(Boolean(pr.changed), (el) => el.child(div().flex_none().text_color(t.ansi3).child(L(`未コミット ${pr.changed}`, `${pr.changed} uncommitted`))))
+            .when(!pr.local, (el) => el.child(div().id(`ci-${pr.url}`).flex_none().tooltip(ciText).child(ico(mark, 12, t[ciColor]))))
             .child(div().flex_none().child(ago(pr.updatedAt)))));
     };
     const tabs = this.tabs();
     return v_flex().w(this.widthOf("list")).flex_none().h_full().min_h(0).bg(t.chrome)
       .child(h_flex().id("list-tabs").h(36).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).overflow_x_scrollbar()
-        .children(tabs.map((x) => pill(`tab-${x.id}`, `${x.label()} ${(this.lists[x.id] ?? []).filter((pr) => this.showBots || !pr.bot).length}`, this.tab === x.id, (_e, cx) => { this.setTab(x.id); cx.notify(); }, x.query))))
+        .children(tabs.map((x) => pill(`tab-${x.id}`, `${x.label()} ${(this.lists[x.id] ?? []).filter((pr) => this.showBots || !pr.bot).length}`, this.tab === x.id, (_e, cx) => { this.setTab(x.id, cx); cx.notify(); }, x.query ?? x.tip()))))
       .child(h_flex().flex_none().px(8).py(6).gap(6).items_center().border_b(1).border_color(t.border)
         .child(this.inputBox("pr-search", this.search, L("絞り込み（review:approved なども）", "Filter (or review:approved …)"), t)
           .tooltip(L("題・番号・リポジトリ・作者で絞る。review:required / approved / changes、is:draft、ci:failing / passing、author:名前、repo:名前 も使えます", "Matches title, number, repository and author. Also: review:required / approved / changes, is:draft, ci:failing / passing, author:<login>, repo:<name>")))
         .child(pill("sort", SORTS.find((x) => x.id === this.sort).label(), false, (_e, cx) => { this.command("sort", cx); cx.notify(); }, L("グループの中の並べ方を切り替える（更新順 → 新しい順 → 古い順）", "Change the order within each group (Updated → Newest → Oldest)"))))
       .child(h_flex().flex_none().px(12).h(24).gap(8).items_center().text_size(11).text_color(t.dim)
-        .child(div().child(total > source.length ? L(`${prs.length} 件（${total} 件中 ${source.length} 件まで取得）`, `${prs.length} (first ${source.length} of ${total})`) : L(`${prs.length} 件`, `${prs.length}`)))
+        .child(div().child(this.tab === LOCAL.id && this.readingLocal ? L("ブランチを探しています…", "Looking for branches…") : total > source.length ? L(`${prs.length} 件（${total} 件中 ${source.length} 件まで取得）`, `${prs.length} (first ${source.length} of ${total})`) : L(`${prs.length} 件`, `${prs.length}`)))
         .child(div().flex_1())
         .when(bots > 0, (el) => el.child(div().id("bots").cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip(L("Renovate などの Bot が作った PR を表示する・隠す", "Show or hide pull requests opened by bots (Renovate and the like)"))
           .on_click((_e, cx) => { this.showBots = !this.showBots; save("bots", this.showBots); cx.notify(); })
@@ -3065,7 +3165,7 @@ export default class PrReview extends View {
 
   head(t) {
     const pr = this.picked;
-    const drafts = this.draftsOf().length;
+    const drafts = unsent(this.draftsOf()).length;
     const [mark, ciText, ciColor] = ciOf(pr);
     const decision = decisionOf(pr);
     const agent = this.agentOf();
@@ -3110,28 +3210,30 @@ export default class PrReview extends View {
           .when(Boolean(this.research?.findings.length), (el) => el.child(button("b-research-copy", L("全部コピー", "Copy all"), L("下調べを全部、ファイルと行つきでコピー", "Copy every finding, with its file and line"), false, (_e, cx) => this.copyFindings(this.research.findings, cx))))
           .child(button("b-ask", L(`${agent.name} に聞く`, `Ask ${agent.name}`), this.chatTab() ? L("この PR の会話を右に開き、続けて聞く", "Open this pull request's session on the right and ask on") : L(`この PR について ${agent.name} に聞く（右に開きます。エージェントは PR 一覧の下で切り替えられます）`, `Ask ${agent.name} about this pull request (opens on the right; change the agent below the list)`), this.askOpen, (_e, cx) => { this.pressAsk(); cx.notify(); }))
           .child(sep())
-          .child((pr.mine ? button : primary)("b-send", keyed(drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), "send"), withKey(L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), "send"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
+          .child(pr.local ? primary("b-send", keyed(`${L("エージェントに渡す", "Hand to an agent")}${drafts ? ` ${drafts}` : ""}`, "send"), withKey(L("行コメントと全体への指示を、このフォルダで動くエージェントに渡して直してもらう", "Hand the line comments and what you write about the whole to an agent working in this folder"), "send"), this.side === "send", (_e, cx) => { this.command("send", cx); cx.notify(); })
+            : (pr.mine ? button : primary)("b-send", keyed(drafts ? `${L("レビューを送信", "Submit review")} ${drafts}` : L("レビューを送信", "Submit review"), "send"), withKey(L("行コメントと本文を 1 回のレビューとして送る・Approve する", "Send the line comments and a summary as one review, or approve"), "send"), this.side === "send", (_e, cx) => { this.side = this.side === "send" ? null : "send"; this.confirm = null; cx.notify(); }))
           // Your own pull request: merged from here (merge.js), and its failed CI run again.
           .when(pr.mine && failing(pr), (el) => el.child(button("b-rerun", this.rerunning === pr.url ? L("再実行中…", "Starting…") : L("CI を再実行", "Run CI again"),
             L("この commit で失敗した GitHub Actions の、失敗したジョブを再実行する", "Run the failed jobs of this commit's failed GitHub Actions again"), false, (_e, cx) => rerunCi(this, pr, cx))))
-          .when(pr.mine, (el) => el.child(primary("b-merge", L("マージ", "Merge"), L("GitHub がマージできると言えば、ここからマージする（スタックは下からまとめて）", "Merge from here when GitHub says it can (a stack together, from the bottom)"),
+          .when(pr.mine && !pr.local, (el) => el.child(primary("b-merge", L("マージ", "Merge"), L("GitHub がマージできると言えば、ここからマージする（スタックは下からまとめて）", "Merge from here when GitHub says it can (a stack together, from the bottom)"),
             this.side === "merge", (_e, cx) => { this.side = this.side === "merge" ? null : "merge"; this.confirm = null; if (this.side === "merge") loadMerge(this, pr, cx); cx.notify(); })))))
       .child(h_flex().gap(8).items_center().flex_wrap().text_size(12).text_color(t.muted)
-        .child(div().flex_none().child(`${pr.repo} #${pr.number}`))
-        .child(div().flex_none().child(pr.author))
+        .child(div().flex_none().child(pr.local ? pr.repo : `${pr.repo} #${pr.number}`))
+        .when(!pr.local, (el) => el.child(div().flex_none().child(pr.author)))
         .child(div().flex_none().text_color(t.dim).child(`${pr.head} → ${pr.base}`))
         .child(div().flex_none().text_color(t.ansi2).child(`+${pr.add}`))
         .child(div().flex_none().text_color(t.ansi1).child(`−${pr.del}`))
         .child(div().flex_none().child(L(`${pr.files} ファイル`, `${pr.files} files`)))
         .when(pr.draft, (el) => el.child(chip("Draft", t.dim)))
         .when(Boolean(decision), (el) => el.child(chip(decision[0], t[decision[1]])))
-        .child(chip(ciText, t[ciColor], mark))
+        .when(Boolean(pr.changed), (el) => el.child(chip(L(`未コミット ${pr.changed}`, `${pr.changed} uncommitted`), t.ansi3)))
+        .when(!pr.local, (el) => el.child(chip(ciText, t[ciColor], mark)))
         .when(Boolean(this.research?.findings.length), (el) => el.children(["must", "should", "nit"]
           .map((v) => [v, this.research.findings.filter((f) => f.severity === v).length]).filter(([, n]) => n)
           .map(([v, n]) => chip(`${v === "nit" ? "nits" : v} ${n}`, findingColor({ severity: v }, t), SEVERITY_ICON[v]))))
         .child(div().id("open-pr").flex_none().ml_auto().px(8).h(24).flex().items_center().gap(6).rounded(R.sm).cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(pr.url).on_click(() => exec("open", [pr.url]))
-          .child(L("GitHub で開く", "Open on GitHub")).child(svg("mods/pr-review/icons/external-link.svg").size(12).flex_none())))
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(pr.local ? pr.dir : pr.url).on_click(() => exec("open", [pr.local ? pr.dir : pr.url]))
+          .child(pr.local ? L("フォルダを開く", "Open the folder") : L("GitHub で開く", "Open on GitHub")).child(svg("mods/pr-review/icons/external-link.svg").size(12).flex_none())))
       // The questions to start with, and a box to ask anything (Enter sends), on a line of its own where there is no room beside them.
       .when(this.askOpen, (el) => el.child(h_flex().gap(6).items_center().flex_wrap().pt(2).text_size(12)
         .children(this.askLines.map((x, i) => h_flex().id(`ask-lines-${i}`).flex_none().max_w(280).h(24).pl(8).pr(4).gap(4).items_center().rounded(R.sm).bg(t.selection).text_color(t.foreground).tooltip(`${x.at}${x.note ? ` ${x.note}` : ""}`)
@@ -3281,7 +3383,7 @@ export default class PrReview extends View {
       .child(h_flex().h(28).flex_none().pl(12).pr(6).gap(2).items_center().text_size(11).text_color(t.muted).border_b(1).border_color(t.border)
         .child(marks ? div().flex_1().min_w(0).truncate().tooltip(L("GitHub の Viewed の印", "GitHub's Viewed marks")).child(`${L("確認済み", "Viewed")} ${read} / ${this.files.length}`)
           : div().flex_1().min_w(0).truncate().child(L(`ファイル ${this.files.length}`, `${this.files.length} file${this.files.length === 1 ? "" : "s"}`)))
-        .when(this.sinceReview(), (el) => el.child(chip("part-since", L("前回以降", "Since"), withKey(L("前回の自分のレビューのあとに変わったところだけを見る", "Only what changed since your last review"), "since-review"), since, (cx) => this.showPart({ commit: null }, cx))))
+        .when(this.sinceReview(), (el) => el.child(chip("part-since", L("前回以降", "Since"), withKey(this.picked.local ? L("エージェントに渡したあとに変わったところだけを見る", "Only what changed since you handed it over") : L("前回の自分のレビューのあとに変わったところだけを見る", "Only what changed since your last review"), "since-review"), since, (cx) => this.showPart({ commit: null }, cx))))
         .when((this.detail?.commits.length ?? 0) > 1, (el) => el.child(chip("part-commits", L("コミット", "Commits"), withKey(L("コミットを 1 つずつ見る", "One commit at a time"), "next-commit"), !marks, (cx) => this.stepCommit(1, cx)))))
       .child(v_flex().id("files-scroll").flex_1().min_h(0).p(4).overflow_y_scrollbar()
         .children(tree.map((x, i) => (x.dir ? dirRow(x, i) : fileRow(x.file, i, x.depth, false))))
@@ -3374,9 +3476,9 @@ export default class PrReview extends View {
         return this.commentBox(row, i, t, { who, color, title: color, bg: color + "14", indent: 0, action: chips });
       }
       const mine = kind === "draft";
-      const who = mine ? `${row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${whereOld(row.old, row.comment.line)}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
+      const who = mine ? `${row.draft.handed ? L(`${row.draft.startLine != null ? `${row.draft.startLine}〜${row.draft.line} 行の、` : ""}エージェントに渡したコメント（${ago(row.draft.handed)}）`, `${row.draft.startLine != null ? `Lines ${row.draft.startLine}–${row.draft.line}: h` : "H"}anded to the agent (${ago(row.draft.handed)})`) : row.draft.reply ? L(`${row.draft.to ?? ""} への返信の下書き`, `Draft reply to ${row.draft.to ?? ""}`) : row.draft.startLine != null ? L(`${row.draft.startLine}〜${row.draft.line} 行への下書き`, `Draft on lines ${row.draft.startLine}–${row.draft.line}`) : L("下書き", "Draft")}${L("（未送信）・クリックで書き直す", " (not sent) · click to edit")}` : `${whereOld(row.old, row.comment.line)}${row.comment.user} · ${ago(row.comment.at)} · ${L("クリックで返信", "click to reply")}`;
       const indent = mine && row.draft.reply ? 24 : 0;
-      if (mine) return this.commentBox(row, i, t, { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) });
+      if (mine) return this.commentBox(row, i, t, { who, ...(row.draft.handed ? { color: t.input, title: t.muted, bg: t.raised } : { color: t.accent, title: t.accent, bg: t.accent + "14" }), indent, action: copy(`draft-copy-${i}`) });
       // A comment of yours: its Delete chip, red and asking once more after the first press.
       const armed = this.deleteArmed === row.comment.id, busy = this.deleting === row.comment.id;
       const chips = { resolve: () => copy(`thread-resolve-${i}`, this.resolveWord(row.list)), edit: () => copy(`comment-edit-${i}`, L("編集", "Edit")),
@@ -3903,6 +4005,25 @@ export default class PrReview extends View {
       }))));
   }
 
+  // Drafts in the side pane: each copied, or deleted.
+  draftList(t, drafts, id = "left", title = L(`下書き ${drafts.length} 件`, `${drafts.length} draft${drafts.length === 1 ? "" : "s"}`)) {
+    return v_flex().flex_none().gap(8)
+      .child(h_flex().flex_none().items_center()
+        .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).child(title))
+        .child(div().id(`drafts-copy-${id}`).flex_none().px(8).h(20).flex().items_center().rounded(4).border(1).border_color(t.border).text_size(11).text_color(t.muted)
+          .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("下書きを全部、ファイルと行つきでコピー", "Copy every draft, with its file and line"))
+          .on_click((_e, cx) => this.copyDrafts(drafts, cx)).child(L("全部コピー", "Copy all"))))
+      .child(v_flex().id(`send-drafts-${id}`).min_h(53).max_h(180).gap(4).overflow_y_scrollbar()
+        .children(drafts.map((d, i) => h_flex().id(`sd-${id}-${i}`).flex_none().gap(6).px(8).py(6).rounded(8).bg(t.surface).border(1).border_color(t.border)
+          .child(v_flex().flex_1().min_w(0).gap(2)
+            .child(div().text_size(11).text_color(this.anchored(d) || d.handed ? t.dim : t.blocked).truncate().child(`${d.path.split("/").pop()}${d.line != null ? `:${d.line}` : ""}${d.reply ? L(`・${d.to ?? ""} への返信`, ` · reply to ${d.to ?? ""}`) : ""}`))
+            .child(div().truncate().text_color(t.foreground).child(d.body.split("\n")[0])))
+          .child(div().id(`sdc-${id}-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを、ファイルと行つきでコピー", "Copy this draft, with its file and line")).on_click((_e, cx) => this.copyDrafts([d], cx)).child(ico("copy", 12, t.dim)))
+          .child(div().id(`sdx-${id}-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを消す", "Delete this draft")).on_click((_e, cx) => { this.dropDraft(this.draftsOf().indexOf(d)); cx.notify(); }).child(ico("x", 12, t.dim))))));
+  }
+
   sendPane(t) {
     const pr = this.picked;
     const drafts = this.draftsOf();
@@ -3915,20 +4036,7 @@ export default class PrReview extends View {
     return v_flex().id("send-scroll").flex_1().min_h(0).p(12).gap(8).overflow_y_scroll().text_size(12)
       .child(div().flex_none().text_color(t.muted).child(L(`${pr.repoName} #${pr.number} に、行コメント ${drafts.filter((d) => !d.reply).length} 件と返信 ${drafts.filter((d) => d.reply).length} 件を、1 回のレビューとして送ります。`, `Sends ${drafts.filter((d) => !d.reply).length} line comments and ${drafts.filter((d) => d.reply).length} replies to ${pr.repoName} #${pr.number} as one review.`)))
       .when(lost > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(L(`行に貼り直せなかったコメントが ${lost} 件あります。本文の末尾にまとめて載せます。`, `${lost} comment(s) no longer fit a line; they go at the end of the summary.`))))
-      .when(drafts.length > 0, (el) => el.child(h_flex().flex_none().items_center()
-        .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).child(L(`下書き ${drafts.length} 件`, `${drafts.length} draft${drafts.length === 1 ? "" : "s"}`)))
-        .child(div().id("drafts-copy").flex_none().px(8).h(20).flex().items_center().rounded(4).border(1).border_color(t.border).text_size(11).text_color(t.muted)
-          .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("下書きを全部、ファイルと行つきでコピー", "Copy every draft, with its file and line"))
-          .on_click((_e, cx) => this.copyDrafts(drafts, cx)).child(L("全部コピー", "Copy all")))))
-      .when(drafts.length > 0, (el) => el.child(v_flex().id("send-drafts").min_h(53).max_h(180).gap(4).overflow_y_scrollbar()
-        .children(drafts.map((d, i) => h_flex().id(`sd-${i}`).flex_none().gap(6).px(8).py(6).rounded(8).bg(t.surface).border(1).border_color(t.border)
-          .child(v_flex().flex_1().min_w(0).gap(2)
-            .child(div().text_size(11).text_color(this.anchored(d) ? t.dim : t.blocked).truncate().child(`${d.path.split("/").pop()}${d.line != null ? `:${d.line}` : ""}${d.reply ? L(`・${d.to ?? ""} への返信`, ` · reply to ${d.to ?? ""}`) : ""}`))
-            .child(div().truncate().text_color(t.foreground).child(d.body.split("\n")[0])))
-          .child(div().id(`sdc-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを、ファイルと行つきでコピー", "Copy this draft, with its file and line")).on_click((_e, cx) => this.copyDrafts([d], cx)).child(ico("copy", 12, t.dim)))
-          .child(div().id(`sdx-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを消す", "Delete this draft")).on_click((_e, cx) => { this.dropDraft(i); cx.notify(); }).child(ico("x", 12, t.dim)))))))
+      .when(drafts.length > 0, (el) => el.child(this.draftList(t, drafts)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(L("レビューの本文（Approve だけなら空でもかまいません）", "Summary (may be empty to only approve)")))
       .child(div().id("review-body").flex_1().min_h(80).rounded(R.sm).border(1).border_color(t.input).bg(t.background).overflow_hidden()
         .on_mouse_down("left", stop).child(Editor.new(this.reviewBody).size_full()))
@@ -3960,10 +4068,10 @@ export default class PrReview extends View {
     return v_flex().min_h(0).bg(t.chrome)
       .when(!under, (el) => el.w(this.widths.side).flex_none()).when(under, (el) => el.flex_1().border_t(1).border_color(t.border))
       .child(h_flex().h(28).flex_none().px(12).items_center().text_size(11).font_medium().text_color(t.dim).border_b(1).border_color(t.border)
-        .child(div().flex_1().child(this.side === "info" ? L("PR の情報", "Details") : this.side === "merge" ? L("マージ", "Merge") : L("レビューを送信", "Submit review")))
+        .child(div().flex_1().child(this.side === "info" ? L("PR の情報", "Details") : this.side === "merge" ? L("マージ", "Merge") : this.picked?.local ? L("エージェントに渡す", "Hand to an agent") : L("レビューを送信", "Submit review")))
         .child(div().id("side-close").w(18).h(18).flex().items_center().justify_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { this.side = null; this.confirm = null; cx.notify(); }).child(ico("x", 12, t.dim))))
-      .child(this.side === "info" ? this.info(t) : this.side === "merge" ? mergePane(this, t) : this.sendPane(t));
+      .child(this.side === "info" ? this.info(t) : this.side === "merge" ? mergePane(this, t) : this.picked.local ? handoffPane(this, t) : this.sendPane(t));
   }
 
   center(t) {
@@ -3989,9 +4097,9 @@ export default class PrReview extends View {
       .child(this.head(t))
       .when(Boolean(this.note || this.detailNote), (e) => e.child(div().px(16).py(6).flex_none().text_size(12).text_color(t.blocked).child([this.detailNote, this.note].filter(Boolean).join("\n"))))
       .when(Boolean(pr.latest) && pr.latest !== pr.sha && !this.diffBusy, (e) => e.child(h_flex().flex_none().px(16).py(6).gap(8).items_center().text_size(12).text_color(t.muted)
-        .child(div().min_w(0).truncate().child(L("この PR は、開いたあとに更新されています。表示しているのは更新前の差分です。", "This pull request was updated after you opened it. The diff shown is the one before.")))
+        .child(div().min_w(0).truncate().child(pr.local ? L("このフォルダは、開いたあとに変わっています。表示しているのは変わる前の差分です。", "This folder changed after you opened it. The diff shown is the one before.") : L("この PR は、開いたあとに更新されています。表示しているのは更新前の差分です。", "This pull request was updated after you opened it. The diff shown is the one before.")))
         .child(div().id("pr-again").flex_none().h(22).px(8).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { this.pick({ ...pr, sha: pr.latest }, cx, this.current()?.path); }).child(L("読み直す", "Load it")))))
+          .on_click((_e, cx) => { const at = this.current()?.path; if (pr.local) this.openFolder(pr.dir, cx, at); else this.pick({ ...pr, sha: pr.latest }, cx, at); }).child(L("読み直す", "Load it")))))
       .when(Boolean(this.part), (e) => e.child(this.partBar(t)))
       // A plain row: its panes fill its height (h_flex would centre them and let the diff collapse).
       .child(div().id("pr-panes").flex().flex_1().flex_grow(part).when(yields || few, (e) => e.flex_basis(few ? 220 : 300)).min_h(0).when(!over, (e) => e.flex_row()).when(over, (e) => e.flex_col())

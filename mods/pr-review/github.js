@@ -1,4 +1,5 @@
-// Everything the review screen asks GitHub, through the `gh` CLI (so it sees what your login sees).
+// Everything the review screen asks GitHub, through the `gh` CLI (so it sees what your login sees):
+// github.com, and a company's own GitHub (name.ghe.com) when `gh` is signed in there too.
 // Reading: lists of pull requests, one pull request's details, diff and Viewed files.
 // Writing: a review with its line comments, sent when you press send, and the Viewed marks you set.
 
@@ -42,6 +43,27 @@ const SEARCH = `query($q: String!, $after: String) {
   }
 }`;
 
+/** The GitHub an address is on: "github.com", or a company's own. */
+export function hostOf(url) {
+  const host = /^https:\/\/([\w.-]+)\//.exec(url)?.[1];
+  if (!host) throw new Error(L(`GitHub のアドレスではありません: ${url}`, `Not a GitHub address: ${url}`));
+  return host;
+}
+
+/** The address of the repository pull request `pr` is in. */
+export const repoUrl = (pr) => pr.url.replace(/\/pull\/\d+$/, "");
+
+/** `gh api` on the GitHub `host`. Always named: `gh api` alone asks its default host, so it would read
+ *  from, or write to, a repository of the same name on another GitHub. */
+export const api = (host, args, timeout) => gh(["api", "--hostname", host, ...args], timeout);
+
+/** The GitHubs `gh` is signed in to. One too old to list them is asked about github.com. */
+export async function hosts() {
+  const r = await exec("gh", ["auth", "status", "--json", "hosts", "--jq", ".hosts | keys[]"], { timeout: 60000 });
+  const names = r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+  return names.length ? names : ["github.com"];
+}
+
 const slim = (n) => ({
   url: n.url,
   number: n.number,
@@ -76,21 +98,21 @@ const ONE = `query($url: URI!) { resource(url: $url) { ... on PullRequest { ${PR
 
 /** One pull request by its URL, as the lists carry it, whether open or not. */
 export async function onePr(url) {
-  const n = JSON.parse(await gh(["api", "graphql", "-f", `query=${ONE}`, "-f", `url=${url}`])).data.resource;
+  const n = JSON.parse(await api(hostOf(url), ["graphql", "-f", `query=${ONE}`, "-f", `url=${url}`])).data.resource;
   if (!n?.url) throw new Error(L(`PR が見つかりません: ${url}`, `No pull request at ${url}`));
   return slim(n);
 }
 
-/** Open pull requests matching a GitHub search (`is:pr is:open` is added), up to `limit`.
+/** Open pull requests on `host` matching a GitHub search (`is:pr is:open` is added), up to `limit`.
  *  Returns `{ prs, total }`; `total` above `prs.length` means the list was cut. */
-export async function searchPrs(query, limit = 100) {
+export async function searchPrs(host, query, limit = 100) {
   const prs = [];
   let after = null, total = 0;
   while (prs.length < limit) {
-    const args = ["api", "graphql", "-f", `query=${SEARCH}`, "-f", `q=is:pr is:open archived:false ${query}`];
+    const args = ["graphql", "-f", `query=${SEARCH}`, "-f", `q=is:pr is:open archived:false ${query}`];
     if (after) args.push("-f", `after=${after}`);
     // A 502 is GitHub giving up on a heavy page; the same page usually comes back on a second try.
-    const out = await gh(args).catch((e) => (/HTTP 50[234]/.test(String(e?.message)) ? gh(args) : Promise.reject(e)));
+    const out = await api(host, args).catch((e) => (/HTTP 50[234]/.test(String(e?.message)) ? api(host, args) : Promise.reject(e)));
     const data = JSON.parse(out).data.search;
     total = data.issueCount;
     for (const n of data.nodes) if (n?.url) prs.push(slim(n));
@@ -106,14 +128,14 @@ export const plainLogin = (login) => String(login ?? "").replace(/\[bot\]$/, "")
 /** The parts of one pull request the list doesn't carry: its text, commits, reviews,
  *  conversation, checks, and the comments already on its lines. */
 export async function prDetail(pr) {
-  const [owner, name] = pr.repo.split("/");
+  const [owner, name] = pr.repo.split("/"), host = hostOf(pr.url);
   const [view, inline, found] = await Promise.all([
     gh(["pr", "view", pr.url, "--json", "body,commits,reviews,comments,statusCheckRollup,mergeable,mergeStateStatus"]),
-    gh(["api", "--paginate", `repos/${pr.repo}/pulls/${pr.number}/comments?per_page=100`, "--jq",
+    api(host, ["--paginate", `repos/${pr.repo}/pulls/${pr.number}/comments?per_page=100`, "--jq",
       ".[] | {id, reply: .in_reply_to_id, path, line: (.line // .original_line), side: (.side // \"RIGHT\"), outdated: (.line == null and .subject_type != \"file\"), whole: (.subject_type == \"file\"), user: .user.login, avatar: .user.avatar_url, body, at: .created_at}"]),
     // Whether each thread is resolved, and the pictures of those who reviewed or commented: only GitHub's
     // GraphQL API says so (the first 100 threads).
-    gh(["api", "graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]),
+    api(host, ["graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]),
   ]);
   const d = JSON.parse(view);
   const resolved = new Set();
@@ -136,7 +158,7 @@ export async function prDetail(pr) {
 }
 
 // Pictures uploaded to GitHub (drag-and-drop into a description): only the login may read them.
-const UPLOADED = /^https:\/\/github\.com\/(user-attachments|[^/]+\/[^/]+)\/assets\/[\w-]+$/;
+const UPLOADED = /^https:\/\/(?:github\.com|[\w-]+\.ghe\.com)\/(?:user-attachments|[^/]+\/[^/]+)\/assets\/[\w-]+$/;
 const IMAGES = "data/pr-review/images";
 
 const PICTURE = /!\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)|<img\b[^>]*>/gi;
@@ -202,20 +224,39 @@ mv "$2.$$.part" "$2.$e" && echo "$2.$e" && file -b "$2.$e"`;
 const AVATARS = "data/pr-review/avatars";
 const avatarFiles = new Map();
 
-/** The pictures of commenters (`avatars`, prDetail's: login → address): login → its file under the app's
- *  home (for `image()`). Each is read once and kept; one that can't be read is left out. */
-export async function avatarsOf(avatars) {
-  await Promise.all(Object.entries(avatars).filter(([login]) => !avatarFiles.has(login)).map(async ([login, url]) => {
-    const r = await exec("sh", ["-c", fetchOnce('curl -sfL --max-time 15 "$1"'), "sh", `${url}${url.includes("?") ? "&" : "?"}s=64`, `${appHome()}/${AVATARS}/${login}`]);
-    if (r.code === 0) avatarFiles.set(login, `${AVATARS}/${r.stdout.split("\n")[0].split("/").pop()}`);
+/** The pictures of commenters on `host` (`avatars`, prDetail's: login → address): login → its file under the
+ *  app's home (for `image()`). Each is read once and kept; one that can't be read is left out. A login names
+ *  someone else on another GitHub, so each keeps its own. */
+export async function avatarsOf(host, avatars) {
+  const dir = `${AVATARS}/${host}`, key = (login) => `${dir}/${login}`;
+  await Promise.all(Object.entries(avatars).filter(([login]) => !avatarFiles.has(key(login))).map(async ([login, url]) => {
+    const r = await exec("sh", ["-c", fetchOnce('curl -sfL --max-time 15 "$1"'), "sh", `${url}${url.includes("?") ? "&" : "?"}s=64`, `${appHome()}/${key(login)}`]);
+    if (r.code === 0) avatarFiles.set(key(login), `${dir}/${r.stdout.split("\n")[0].split("/").pop()}`);
   }));
-  return Object.fromEntries(Object.keys(avatars).filter((login) => avatarFiles.has(login)).map((login) => [login, avatarFiles.get(login)]));
+  return Object.fromEntries(Object.keys(avatars).filter((login) => avatarFiles.has(key(login))).map((login) => [login, avatarFiles.get(key(login))]));
 }
 
-/** Uploaded picture `url`, read with the login once into IMAGES: `{ src, w, h }`, `src` under the
- *  app's home (for `image()`), the size as `file` reads it. */
-export async function imageFile(url) {
-  const r = await exec("sh", ["-c", fetchOnce('gh api "$1"'), "sh", url, `${appHome()}/${IMAGES}/${url.split("/").slice(3).join("_")}`], { timeout: 60000 });
+// The signed addresses of a description's uploaded pictures, by the picture's id. A company's GitHub gives
+// an uploaded picture to a browser's login only; its API names them signed (for some minutes) in the
+// description's HTML.
+async function signedPictures(pr) {
+  const html = await api(hostOf(pr.url), ["-H", "Accept: application/vnd.github.html+json", `repos/${pr.repo}/pulls/${pr.number}`, "--jq", ".body_html"]);
+  return new Map([...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g)].map(([, src]) => src.replace(/&amp;/g, "&"))
+    .map((src) => [/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.\w+\?/.exec(src)?.[1], src]).filter(([id]) => id));
+}
+
+/** Reads the pictures uploaded to `pr`'s description, with the login: a function from a picture's address to
+ *  its file, kept under IMAGES: `{ src, w, h }`, `src` under the app's home (for `image()`), the size as
+ *  `file` reads it. */
+export function imagesOf(pr) {
+  let signed = null;
+  return async (url) => imageFile(url, hostOf(url) === "github.com" ? null : (await (signed ??= signedPictures(pr))).get(url.split("/").pop()));
+}
+
+// `open`: an address anyone may read it at (null: read `url` itself with the login).
+async function imageFile(url, open) {
+  if (open === undefined) throw new Error(L("GitHub の本文に画像が見つかりません", "The picture is not in the description on GitHub"));
+  const r = await exec("sh", ["-c", fetchOnce(open ? 'curl -sfL --max-time 60 "$1"' : 'gh api "$1"'), "sh", open ?? url, `${appHome()}/${IMAGES}/${url.split("/").slice(3).join("_")}`], { timeout: 60000 });
   if (r.code !== 0) throw new Error((r.stderr.trim().split("\n")[0] || `exit ${r.code}`).slice(0, 200));
   const [file, kind = ""] = r.stdout.trim().split("\n");
   // The last "W x H" (a JPEG's density comes before its size).
@@ -232,7 +273,7 @@ export async function prDiff(pr, stage) {
   } catch (e) {
     if (!/406|maximum number of (files|lines)|too_large/i.test(String(e?.message ?? e))) throw e;
     stage(L("大きな PR のため、ファイルごとの差分を集めています…", "A large pull request: gathering the diff file by file…"));
-    const out = await gh(["api", "--paginate", `repos/${pr.repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[] | {filename, patch, status, from: .previous_filename}"], 180000);
+    const out = await api(hostOf(pr.url), ["--paginate", `repos/${pr.repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[] | {filename, patch, status, from: .previous_filename}"], 180000);
     // A file GitHub gives no patch for (binary, or too large) comes with no lines; the screen says so.
     return out.split("\n").filter(Boolean).map((line) => {
       const f = JSON.parse(line);
@@ -255,9 +296,9 @@ export async function viewedFiles(pr) {
   const viewed = new Set();
   let id = null, after = null;
   for (let page = 0; page < 40; page++) {
-    const args = ["api", "graphql", "-f", `query=${VIEWED}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`];
+    const args = ["graphql", "-f", `query=${VIEWED}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`];
     if (after) args.push("-f", `after=${after}`);
-    const data = JSON.parse(await gh(args)).data.repository.pullRequest;
+    const data = JSON.parse(await api(hostOf(pr.url), args)).data.repository.pullRequest;
     id = data.id;
     for (const f of data.files.nodes) if (f.viewerViewedState === "VIEWED") viewed.add(f.path);
     if (!data.files.pageInfo.hasNextPage) break;
@@ -269,9 +310,9 @@ export async function viewedFiles(pr) {
 const MARK = `mutation($id: ID!, $path: String!) { markFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId } }`;
 const UNMARK = `mutation($id: ID!, $path: String!) { unmarkFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId } }`;
 
-/** Marks one file of the pull request Viewed on GitHub, or takes the mark off. Seen by you alone. */
-export async function setViewed(prId, path, on) {
-  await gh(["api", "graphql", "-f", `query=${on ? MARK : UNMARK}`, "-f", `id=${prId}`, "-f", `path=${path}`]);
+/** Marks one file of the pull request (`prId`, viewedFiles') Viewed on GitHub, or takes the mark off. Seen by you alone. */
+export async function setViewed(pr, prId, path, on) {
+  await api(hostOf(pr.url), ["graphql", "-f", `query=${on ? MARK : UNMARK}`, "-f", `id=${prId}`, "-f", `path=${path}`]);
 }
 
 const THREADS = `query($owner: String!, $name: String!, $number: Int!) {
@@ -288,19 +329,19 @@ const REPLY = `mutation($review: ID!, $thread: ID!, $body: String!) {
  *  the review is first made pending (seen by you alone), the replies are added to it, and only
  *  then is it submitted; when a step fails the pending review is deleted again. */
 export async function submitReview(pr, { event, body, comments, replies = [] }) {
-  const dir = `${appHome()}/data/pr-review`;
+  const dir = `${appHome()}/data/pr-review`, host = hostOf(pr.url);
   await fs.mkdir(dir, { recursive: true });
   const post = async (path, payload) => {
     const file = `${dir}/review-${Date.now()}.json`;
     await fs.writeFile(file, JSON.stringify(payload));
-    try { return JSON.parse(await gh(["api", "--method", "POST", path, "--input", file], 60000)); } finally { await fs.unlink(file); }
+    try { return JSON.parse(await api(host, ["--method", "POST", path, "--input", file], 60000)); } finally { await fs.unlink(file); }
   };
   const reviews = `repos/${pr.repo}/pulls/${pr.number}/reviews`;
   if (!replies.length) return post(reviews, { commit_id: pr.sha, event, body, comments });
 
   // Which thread each answered comment is in (a reply is added to a thread, not to a comment).
   const [owner, name] = pr.repo.split("/");
-  const found = JSON.parse(await gh(["api", "graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]));
+  const found = JSON.parse(await api(host, ["graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]));
   const threadOf = new Map();
   for (const t of found.data.repository.pullRequest.reviewThreads.nodes) for (const c of t.comments.nodes) threadOf.set(c.databaseId, t.id);
   const gone = replies.filter((r) => !threadOf.has(r.to)).length;
@@ -308,11 +349,11 @@ export async function submitReview(pr, { event, body, comments, replies = [] }) 
 
   const pending = await post(reviews, { commit_id: pr.sha, body, comments });
   try {
-    for (const r of replies) await gh(["api", "graphql", "-f", `query=${REPLY}`, "-f", `review=${pending.node_id}`, "-f", `thread=${threadOf.get(r.to)}`, "-f", `body=${r.body}`]);
+    for (const r of replies) await api(host, ["graphql", "-f", `query=${REPLY}`, "-f", `review=${pending.node_id}`, "-f", `thread=${threadOf.get(r.to)}`, "-f", `body=${r.body}`]);
     return await post(`${reviews}/${pending.id}/events`, { event, body });
   } catch (e) {
     // Nothing has gone out yet: a pending review is yours alone. It is taken back so the next try starts clean.
-    const undone = await gh(["api", "--method", "DELETE", `${reviews}/${pending.id}`]).then(() => true, () => false);
+    const undone = await api(host, ["--method", "DELETE", `${reviews}/${pending.id}`]).then(() => true, () => false);
     throw new Error(`${String(e?.message ?? e)}${undone ? L("（送信前の下書きレビューは取り消しました。何も送られていません）", " (the pending review was deleted; nothing was sent)") : L("（GitHub に、あなただけに見える送信前のレビューが残っているかもしれません）", " (a pending review only you can see may be left on GitHub)")}`);
   }
 }
@@ -320,28 +361,28 @@ export async function submitReview(pr, { event, body, comments, replies = [] }) 
 /** Answers a review comment on its own, at once, outside any review: a reply in the thread whose first
  *  comment has the id `to` (GitHub takes replies to a thread's first comment only). Everyone sees it. */
 export async function postReply(pr, to, body) {
-  return JSON.parse(await gh(["api", "--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/comments/${to}/replies`, "-f", `body=${body}`], 60000));
+  return JSON.parse(await api(hostOf(pr.url), ["--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/comments/${to}/replies`, "-f", `body=${body}`], 60000));
 }
 
 /** Deletes one of the pull request's line comments (GitHub lets only its author do it). */
 export async function deleteComment(pr, id) {
-  await gh(["api", "--method", "DELETE", `repos/${pr.repo}/pulls/comments/${id}`], 60000);
+  await api(hostOf(pr.url), ["--method", "DELETE", `repos/${pr.repo}/pulls/comments/${id}`], 60000);
 }
 
 /** Rewrites one of the pull request's line comments (GitHub lets only its author do it). */
 export async function editComment(pr, id, body) {
-  await gh(["api", "--method", "PATCH", `repos/${pr.repo}/pulls/comments/${id}`, "-f", `body=${body}`], 60000);
+  await api(hostOf(pr.url), ["--method", "PATCH", `repos/${pr.repo}/pulls/comments/${id}`, "-f", `body=${body}`], 60000);
 }
 
-/** The login `gh` is signed in as: whose comments are yours. */
-export async function viewerLogin() {
-  return (await gh(["api", "user", "--jq", ".login"])).trim();
+/** The login `gh` is signed in as on `host`: whose comments are yours there. */
+export async function viewerLogin(host) {
+  return (await api(host, ["user", "--jq", ".login"])).trim();
 }
 
 /** The commit the pull request's diff is taken from: where its branch left the base branch (GitHub's
  *  diff of a pull request is against this merge base, not the base branch's latest commit). */
 export async function mergeBase(pr) {
-  const sha = (await gh(["api", `repos/${pr.repo}/compare/${encodeURIComponent(pr.base)}...${pr.sha}`, "--jq", ".merge_base_commit.sha"], 60000)).trim();
+  const sha = (await api(hostOf(pr.url), [`repos/${pr.repo}/compare/${encodeURIComponent(pr.base)}...${pr.sha}`, "--jq", ".merge_base_commit.sha"], 60000)).trim();
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(L("PR の分岐元のコミットが分かりませんでした", "Could not find the commit the pull request branched from"));
   return sha;
 }

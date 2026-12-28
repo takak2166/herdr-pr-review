@@ -12,7 +12,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, notify } from "herdr";
-import { gh } from "./github.js";
+import { api, hostOf, repoUrl } from "./github.js";
 import { L } from "./i18n.js";
 
 const METHOD = { squash: () => L("Squash and merge", "Squash and merge"), merge: () => L("Merge commit", "Merge commit"), rebase: () => L("Rebase and merge", "Rebase and merge") };
@@ -41,7 +41,7 @@ const FACTS = `query($owner: String!, $name: String!, $number: Int!) {
  *  `set` the pull requests that merge together, bottom first (just this one outside a stack). */
 export async function mergeFacts(pr) {
   const [owner, name] = pr.repo.split("/");
-  const d = JSON.parse(await gh(["api", "graphql", "-f", `query=${FACTS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`])).data.repository;
+  const d = JSON.parse(await api(hostOf(pr.url), ["graphql", "-f", `query=${FACTS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`])).data.repository;
   const p = d.pullRequest;
   const method = d.squashMergeAllowed ? "squash" : d.mergeCommitAllowed ? "merge" : d.rebaseMergeAllowed ? "rebase" : null;
   const slim = (x) => ({ number: x.number, title: x.title, url: x.url, state: x.state, draft: x.isDraft, mergeState: x.mergeStateStatus });
@@ -73,8 +73,8 @@ async function merge(pr, facts) {
     // repository, kept in the cache, so your own clone (and its branch) is left alone. Given a pull
     // request's number it merges it and the ones below; stack numbers come from the same count as
     // pull requests, so the number can't name another stack.
-    const dir = `${home()}/Library/Caches/herdr-pr-review/stack/${pr.repo}`;
-    const made = await exec("sh", ["-c", 'mkdir -p "$1" && cd "$1" && { [ -d .git ] || git init -q; } && { git remote get-url origin >/dev/null 2>&1 || git remote add origin "$2"; }', "sh", dir, `https://github.com/${pr.repo}.git`]);
+    const dir = `${home()}/Library/Caches/herdr-pr-review/stack/${hostOf(pr.url)}/${pr.repo}`;
+    const made = await exec("sh", ["-c", 'mkdir -p "$1" && cd "$1" && { [ -d .git ] || git init -q; } && { git remote get-url origin >/dev/null 2>&1 || git remote add origin "$2"; }', "sh", dir, `${repoUrl(pr)}.git`]);
     if (made.code !== 0) throw new Error(made.stderr.trim().split("\n")[0] || `exit ${made.code}`);
     r = await exec("gh", ["stack", "merge", String(pr.number), "--yes", `--${facts.method}`], { cwd: dir, timeout: 300000 });
   } else {
@@ -138,12 +138,12 @@ export function rerunCi(v, pr, cx) {
   cx.notify();
   cx.spawn(async (cx) => {
     try {
-      const out = await gh(["api", `repos/${pr.repo}/actions/runs?head_sha=${pr.latest ?? pr.sha}&per_page=100`, "--jq", ".workflow_runs[] | {id, name, conclusion}"]);
+      const out = await api(hostOf(pr.url), [`repos/${pr.repo}/actions/runs?head_sha=${pr.latest ?? pr.sha}&per_page=100`, "--jq", ".workflow_runs[] | {id, name, conclusion}"]);
       const runs = out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => FAILED.has(r.conclusion));
       if (!runs.length) {
         notify({ title: L("再実行できる CI がありません", "No CI to run again"), body: L("この commit で失敗した GitHub Actions はありません。ほかの CI のチェックは、その CI で再実行してください。", "No GitHub Actions run failed on this commit. Run other CI's checks again there."), level: "warning" });
       } else {
-        for (const r of runs) await gh(["api", "-X", "POST", `repos/${pr.repo}/actions/runs/${r.id}/rerun-failed-jobs`]);
+        for (const r of runs) await api(hostOf(pr.url), ["-X", "POST", `repos/${pr.repo}/actions/runs/${r.id}/rerun-failed-jobs`]);
         notify({ title: L("CI を再実行しました", "CI started again"), body: `${pr.repoName} #${pr.number}: ${runs.map((r) => r.name).join("、")}`, level: "info" });
         v.readLists(cx);
       }

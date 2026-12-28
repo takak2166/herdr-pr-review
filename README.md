@@ -2,7 +2,7 @@
 
 A [Herdr](https://herdr.dev) layout for reviewing GitHub pull requests. [日本語](README.ja.md)
 
-- Your pull requests and review requests, grouped by what to do next: To review, To fix, Waiting, Watching
+- Your pull requests and review requests, on github.com and on a company's own GitHub (`<name>.ghe.com`), grouped by what to do next: To review, To fix, Waiting, Watching
 - The diff file by file, from a folder tree (tests and generated files grouped after the code), with syntax colors (unified or split) and the words a changed line changed marked as GitHub marks them, the lines hidden around a change shown 20 at a time with a press, and GitHub's Viewed marks; when the pull request is pushed to while you read, a line above the diff says so and loads the new one with a press
 - Line and multi-line comments and replies, drafted locally (a half-written one is kept when you move on, and a draft follows its line when a push moves it) and submitted as one review, or a reply sent on its own at once; resolved threads stay folded until clicked; comments on outdated lines and on lines the diff leaves out shown at the end of their file, those on the whole file at its top; each with its writer's GitHub picture; copy a draft, or all of them, with its file and line
 - Go tests as a list of cases: those the pull request adds, changes (with the fields that changed) and removes, the functions it changes whose tests it leaves as they were, and every test of the repository with a search; press a case to go to its lines
@@ -44,8 +44,8 @@ By hand: replace `mods/pr-review/` and `layouts/pr-review.json` with the new ver
 ## Requirements
 
 - macOS
-- `gh`, logged in (lists, diffs, Viewed marks and reviews go through it)
-- A clone of each repository at `~/ghq/github.com/<owner>/<repo>` for the code view, definitions, uses and blame (the diff works without one)
+- `gh`, logged in to each GitHub you review on (lists, diffs, Viewed marks and reviews go through it). To read more than github.com, `gh` 2.81 or later
+- A clone of each repository at `~/ghq/<host>/<owner>/<repo>` (`github.com` or `<name>.ghe.com`) for the code view, definitions, uses and blame (the diff works without one)
 - Optional: `gopls` and `go`, to find Go definitions and uses by type and to show a name's definition on hover (a word search is used otherwise). `go` also builds a small helper the first time (`mods/pr-review/lsp/main.go`, standard library only) that keeps gopls sessions open, so lookups after the first take well under a second. `Tests` needs `go` too: it reads the cases with a small reader (`mods/pr-review/testcases/main.go`, standard library only), built the first time
 - Optional: the `gh stack` extension, to merge a pull request in a GitHub stack (with every unmerged one below it)
 - A coding agent for the right pane and the research: `claude` (Claude Code), `codex` (Codex) or `agent` (Cursor) for both, or another agent Herdr knows for the right pane. Claude Code researches with Opus at high effort by default, Codex and Cursor with their own settings; a run reads much of the repository and can take a large share of your usage (see below to choose another model)

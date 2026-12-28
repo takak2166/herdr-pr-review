@@ -10,13 +10,12 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys } from "herdr";
-import * as fs from "fs/promises";
-import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imageFile, avatarsOf, plainLogin } from "./github.js";
+import { hosts, hostOf, repoUrl, searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imagesOf, avatarsOf, plainLogin } from "./github.js";
 import { parseDiff, treeOrder, expandTabs } from "./diff.js";
 import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
-import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, warmGo, definitionBlock, blameLine, wordAt } from "./code.js";
+import { cloneOf, fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, warmGo, definitionBlock, blameLine, wordAt } from "./code.js";
 import { previewKind, ensurePreview, togglePreview, previewPane, zoomOver, zoomView, pickLine, oldLine, avatar } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
 import { ensureTests, showTests, testsPane, isGoTest, pressTestRow, wordDiff } from "./tests.js";
@@ -450,6 +449,8 @@ export default class PrReview extends View {
     this.split = load("split", false);
     this.drafts = load("drafts", {});
     this.listError = null;
+    // The login on each GitHub, by its host.
+    this.logins = {};
     this.loading = false;
     this.listAt = null;
     this.side = null;
@@ -476,7 +477,7 @@ export default class PrReview extends View {
     this.sending = false;
     this.sendError = null;
     this.threads = new Map();
-    // The pictures of those who commented on GitHub: login (plainLogin) → file.
+    // The pictures of those who commented on the pull request: login (plainLogin) → file.
     this.avatars = {};
     // Resolved threads are folded; these (their first comments' ids) were opened.
     this.openResolved = new Set();
@@ -781,10 +782,10 @@ export default class PrReview extends View {
   relate() {
     this.all = new Map(Object.values(this.lists).flat().map((pr) => [pr.url, pr]));
     this.requested = new Set(this.lists.requested.map((pr) => pr.url));
-    const byHead = new Map([...this.all.values()].map((pr) => [`${pr.repo}\n${pr.head}`, pr]));
+    const byHead = new Map([...this.all.values()].map((pr) => [`${repoUrl(pr)}\n${pr.head}`, pr]));
     this.parent = new Map();
     for (const pr of this.all.values()) {
-      const on = pr.base === pr.defaultBranch ? null : byHead.get(`${pr.repo}\n${pr.base}`);
+      const on = pr.base === pr.defaultBranch ? null : byHead.get(`${repoUrl(pr)}\n${pr.base}`);
       if (on && on.url !== pr.url) this.parent.set(pr.url, on);
     }
     this.depth = (pr) => { let d = 0; for (let at = this.parent.get(pr.url); at && d < 20; at = this.parent.get(at.url)) d++; return d; };
@@ -861,15 +862,19 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => {
       // The Slack threads of the first-pass reviews: a local file, so it never holds the lists up.
       slackThreads().then((map) => { this.threads = map; cx.notify(); }, () => {});
-      // Whose comments can be changed here: yours. Asked with each reading until it is known.
-      if (!this.login) viewerLogin().then((login) => { this.login = login; cx.notify(); }, () => {});
       const asked = Date.now();
       try {
-        const tabs = this.tabs();
-        const found = await Promise.all(tabs.map((t) => searchPrs(t.query, t.id.startsWith("my-") ? TAB_LIMIT : 100)));
-        this.lists = Object.fromEntries(tabs.map((t, i) => [t.id, found[i].prs]));
-        this.totals = Object.fromEntries(tabs.map((t, i) => [t.id, found[i].total]));
-        this.listError = null;
+        const tabs = this.tabs(), on = await hosts(), failed = [];
+        // Whose comments can be changed here: yours. Asked with each reading until it is known.
+        for (const host of on) if (!this.logins[host]) viewerLogin(host).then((login) => { this.logins[host] = login; cx.notify(); }, () => {});
+        // A GitHub that can't be read keeps the pull requests it had; the others are read all the same.
+        const found = await Promise.all(on.map((host) => Promise.all(tabs.map((t) => searchPrs(host, t.query, t.id.startsWith("my-") ? TAB_LIMIT : 100))).catch((e) => {
+          failed.push(`${host}: ${String(e?.message ?? e)}`);
+          return tabs.map((t) => { const prs = (this.lists[t.id] ?? []).filter((pr) => hostOf(pr.url) === host); return { prs, total: prs.length }; });
+        })));
+        this.lists = Object.fromEntries(tabs.map((t, i) => [t.id, found.flatMap((of) => of[i].prs)]));
+        this.totals = Object.fromEntries(tabs.map((t, i) => [t.id, found.reduce((n, of) => n + of[i].total, 0)]));
+        this.listError = failed.length ? failed.join("\n") : null;
         this.relate();
         this.count();
         // The picked one follows its new state, all but the head commit: the lines on screen are those of `sha`,
@@ -941,9 +946,12 @@ export default class PrReview extends View {
   avatarsIn(list) { return [...new Set(list.map((c) => this.avatars[plainLogin(c.user)]).filter(Boolean))]; }
 
   // The details read from GitHub, and the pictures of those who commented, which come a moment later.
-  takeDetail(detail, cx) {
+  takeDetail(pr, detail, cx) {
     this.detail = detail;
-    cx.spawn(async (cx) => { this.avatars = { ...this.avatars, ...(await avatarsOf(detail.avatars)) }; cx.notify(); });
+    cx.spawn(async (cx) => {
+      const avatars = await avatarsOf(hostOf(pr.url), detail.avatars);
+      if (this.picked?.url === pr.url) { this.avatars = avatars; cx.notify(); }
+    });
   }
 
   // Reads a pull request's details again after something was sent, changed or deleted there, by you or by others.
@@ -954,7 +962,7 @@ export default class PrReview extends View {
       if (this.picked?.url !== pr.url) return;
       this.detailNote = null;
       if (detail.body !== this.detail?.body) this.loadPics(pr, detail.body, cx);
-      this.takeDetail(detail, cx);
+      this.takeDetail(pr, detail, cx);
       const rows = this.rows, mid = this.diffScroll.offset().y > 0 ? this.rowAt(this.diffScroll.viewport_size().height / 2)?.i : null;
       this.rebuild();
       // What is kept by row (the line last pressed, the comment jumped to, the selection, the line being read)
@@ -1045,7 +1053,7 @@ export default class PrReview extends View {
       // The details and the diff arrive separately: one failing leaves the other.
       prDetail(pr).then((detail) => {
         if (!still()) return;
-        this.takeDetail(detail, cx);
+        this.takeDetail(pr, detail, cx);
         this.loadPics(pr, detail.body, cx);
         this.rebuild();
         cx.notify();
@@ -1575,7 +1583,7 @@ export default class PrReview extends View {
     if (b.none) return base.child(L("この行の履歴はありません", "No history for this line"));
     // A commit of this pull request is said so: it is the change under review.
     const ours = (this.detail?.commits ?? []).some((c) => b.sha.startsWith(c.oid));
-    const url = `https://github.com/${this.picked.repo}/commit/${b.sha}`;
+    const url = `${repoUrl(this.picked)}/commit/${b.sha}`;
     const label = `${b.author}, ${ago(b.at)} • ${ours ? L("この PR ・ ", "this PR · ") : ""}${b.summary}`;
     if (inList) return base.child(`${b.sha.slice(0, 7)} ${label}`);
     return base.cursor_pointer().hover((s) => s.text_color(t.muted)).tooltip(`${b.sha.slice(0, 7)} ${b.summary}\n${b.author} · ${new Date(b.at).toLocaleString(L("ja-JP", "en-US"))}\n${L("クリックで GitHub のコミットを開く", "Click to open the commit on GitHub")}`)
@@ -1922,10 +1930,10 @@ export default class PrReview extends View {
   toggleViewed(file, cx) {
     const v = this.viewedOn;
     if (!v || v.url !== this.picked?.url) { notify({ title: L("Viewed の印を付けられません", "Can't mark Viewed"), body: L("GitHub から印を読めていません。PR を開き直してください。", "The marks were not read from GitHub. Open the pull request again."), level: "warning" }); return; }
-    const marking = !v.viewed.has(file.path);
+    const marking = !v.viewed.has(file.path), pr = this.picked;
     if (marking) v.viewed.add(file.path); else v.viewed.delete(file.path);
     cx?.spawn(async (cx) => {
-      try { await setViewed(v.id, file.path, marking); }
+      try { await setViewed(pr, v.id, file.path, marking); }
       catch (e) {
         if (marking) v.viewed.delete(file.path); else v.viewed.add(file.path);
         notify({ title: L("Viewed の印を GitHub に送れませんでした", "Could not send the Viewed mark to GitHub"), body: String(e?.message ?? e).slice(0, 200), level: "warning" });
@@ -2181,7 +2189,7 @@ export default class PrReview extends View {
 
   // A comment GitHub has that you wrote, which you can delete.
   deletable(row) {
-    return row?.kind === "thread" && Boolean(this.login) && row.comment.user === this.login;
+    return row?.kind === "thread" && row.comment.user === this.logins[hostOf(this.picked.url)];
   }
 
   // Deletes a comment of yours from GitHub. The first press arms it, the second deletes: it can't be
@@ -2785,8 +2793,7 @@ export default class PrReview extends View {
       return;
     }
     cx.spawn(async () => {
-      const clone = `${home()}/ghq/github.com/${pr.repo}`;
-      const folder = (await fs.exists(clone)) ? clone : home();
+      const folder = (await cloneOf(pr)) ?? home();
       const task = L(
         `${preset.ask}\n\nPR: ${pr.url}\n題: ${pr.title}\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、GitHub への投稿（コメント・レビュー・マージ）はしないでください。まず gh pr view と gh pr diff で内容を確かめてください。`,
         `${preset.ask}\n\nPR: ${pr.url}\nTitle: ${pr.title}\n\nOnly read: don't switch branches, change files, or post to GitHub (comments, reviews, merges). Start with gh pr view and gh pr diff.`);
@@ -3645,9 +3652,10 @@ export default class PrReview extends View {
     const pics = this.pics = { url: pr.url, parts, files: {} };
     const urls = [...new Set(parts.flatMap((p) => p.kind === "pics" ? p.pics : p.kind === "table" ? [...p.head, ...p.rows.flat()].flatMap((c) => c.pics) : []).map((p) => p.url))];
     if (!urls.length || checking()) return;
+    const read = imagesOf(pr);
     cx.spawn(async (cx) => {
       for (const url of urls) {
-        try { pics.files[url] = await imageFile(url); } catch (e) { pics.files[url] = { error: String(e?.message ?? e) }; }
+        try { pics.files[url] = await read(url); } catch (e) { pics.files[url] = { error: String(e?.message ?? e) }; }
         if (this.pics !== pics) return;
         cx.notify();
       }

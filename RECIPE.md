@@ -76,7 +76,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   more models in `config.json`'s `research.<agent>.models`, the one picked follows the agent's name
   (its `label`; the tip lists them all) and a click picks the next; kept per agent
   (`pr-review.model-<n>`), used for research and Ask (`--model`, `-m` for Codex).
-- **Lists** load every 5 minutes and on `Reload`; a 502 from GitHub's search is retried once. The pull request shown
+- **Lists** load every 5 minutes and on `Reload`, from every GitHub `gh` is signed in to (`gh auth status --json hosts`;
+  a `gh` too old to say is asked about github.com). One that can't be read keeps the pull requests it had while the
+  others are read. A 502 from GitHub's search is retried once. The pull request shown
   follows: its state (asked for by itself when it is in no list any more), and its comments and checks when they
   changed, the line being read staying in place. Not after a push: comments then have the new diff's lines, so they
   wait until that is loaded.
@@ -134,7 +136,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   package clause in the background (once per head commit), so the commit is loaded before the first hover.
 - **Details**: the description's pictures uploaded to GitHub (`github.com/user-attachments/assets/…`,
   readable only signed in) are fetched once with `gh api` into `data/pr-review/images/` and drawn where
-  they are: a Markdown table holding one is drawn natively with each picture in its cell (picture columns
+  they are (a company's GitHub gives them to a browser's login only: they are read at the signed addresses in
+  the description's HTML from its API): a Markdown table holding one is drawn natively with each picture in its cell (picture columns
   twice as wide), a line of pictures as those pictures, the rest as Markdown. At most 640px tall; a press
   opens one with `open`.
 - **Merge** (your own pull request): the pane says the method (squash, else merge, else rebase, as the
@@ -228,7 +231,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   `high`; Codex: `codex exec --sandbox read-only --output-schema`; Cursor: `agent -p --mode ask`; the last
   two with their own settings by default) reads the head
   commit's files with the description, the diff and the documents the description links to on GitHub
-  (`github.com/<owner>/<repo>/blob/<ref>/<path>` ending in `.md`, `.markdown`, `.mdx`, `.txt`, `.adoc` or
+  (`<host>/<owner>/<repo>/blob/<ref>/<path>` on github.com or the pull request's own GitHub, ending in `.md`, `.markdown`, `.mdx`, `.txt`, `.adoc` or
   `.rst`: the first five, 40000 characters each, read with `gh api` beforehand), and answers in a JSON
   schema (Cursor takes none: the request asks for the JSON, read out of its answer's text): findings of kind `mismatch` (code against the description, a design document or ADR, or
   other code) or `unexplained` (a choice whose reason is in no comment, not in the description and not
@@ -287,7 +290,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - `keys.json`: the section `layout:pr-review` and terminal pass-through for the same keys. Labels
   come from `keys()` at run time (`⇧⌘J`), so a key someone rebinds shows as theirs.
 - `data/pr-review/images/`: the description's uploaded pictures, fetched once.
-- `data/pr-review/avatars/`: the pictures of those who commented, fetched once with `curl`.
+- `data/pr-review/avatars/<host>/`: the pictures of those who commented, fetched once with `curl` (a login is someone
+  else on another GitHub).
 - `data/pr-review/config.json` (optional): `tabs` (with `alert`), `prompts` and `research` (per agent, `claude` / `codex` / `cursor`: `model`, `effort`, `models`).
 - `data/pr-review/research/`: the research kept per pull request and head commit.
 - Programs: `gh` (logged in), `git`, `defaults`, optionally `gopls` and `go` (`go` also for Tests), `claude`, `codex` or Cursor's `agent`, and for
@@ -295,6 +299,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 
 ## Watch out
 
+- `gh api` without `--hostname` asks its default GitHub, even for a pull request on another one: it would read from, or
+  write to, a repository of the same name there. Name the host in every call (`api` in `github.js`).
 - Pointer positions arrive in window pixels scaled by the person's zoom: divide by
   `settings().zoom` before comparing with layout sizes (text columns, the `+` hit area).
 - An input's placeholder can't change after it is made: draw the hint behind an empty input instead,
@@ -347,7 +353,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - A finding's box is a row of the diff list: like comments, it is wrapped ahead of time and pressing
   it goes through `pressRow`.
 - Assumes macOS (`defaults`, `dscl`, `~/Library/Caches/herdr-pr-review` for gopls trees) and clones
-  at `~/ghq/github.com/<owner>/<repo>`. gopls trees are whole checkouts (the five most recent kept);
+  at `~/ghq/<host>/<owner>/<repo>`. gopls trees are whole checkouts (the five most recent kept);
   one `gopls serve` keeps running on a socket in the cache folder, and gopls-lsp is built into
   `bin/gopls-lsp-<hash>` there with `go build` (again when its source changes). A unix socket path
   may be at most 104 bytes on macOS: keep the cache folder's path short.

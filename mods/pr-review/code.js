@@ -1,12 +1,12 @@
 // Reading a pull request's files as they are at its head commit, and finding where a name
-// is defined and used, in the local clone of its repository (~/ghq/github.com/<owner>/<repo>).
+// is defined and used, in the local clone of its repository (~/ghq/<host>/<owner>/<repo>).
 // Nothing in the clone's working tree is touched: files are read out of git's objects, and
 // the only write to the clone is fetching the pull request's commit when it doesn't have it yet.
 // For Go, gopls finds the uses in a copy of the commit's files in a cache folder (gopls-refs.sh).
 
 import { exec, home, appHome } from "herdr";
 import * as fs from "fs/promises";
-import { gh } from "./github.js";
+import { api, hostOf } from "./github.js";
 import { languageOf, highlightLine } from "./highlight.js";
 import { L } from "./i18n.js";
 
@@ -33,9 +33,15 @@ export function wordAt(text, start, end) {
   return NAME.test(word) ? word : null;
 }
 
+// Where a pull request's repository is cloned, as ghq lays clones out (from the home folder).
+const clonePath = (pr) => `ghq/${hostOf(pr.url)}/${pr.repo}`;
+
+/** What to say when that clone is missing. */
+export const noClone = (pr) => L(`${pr.repo} のクローンが ~/${clonePath(pr)} にありません`, `No clone of ${pr.repo} at ~/${clonePath(pr)}`);
+
 /** The local clone of a pull request's repository, or null when there is none. */
 export async function cloneOf(pr) {
-  const dir = `${home()}/ghq/github.com/${pr.repo}`;
+  const dir = `${home()}/${clonePath(pr)}`;
   return (await fs.exists(`${dir}/.git`)) ? dir : null;
 }
 
@@ -57,7 +63,7 @@ export async function fileAt(pr, path) {
     if (r.code !== 0) throw new Error(L(`このコミットに ${path} はありません。`, `${path} is not in this commit.`));
     return r.stdout;
   }
-  return gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${pr.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${pr.sha}`]);
+  return api(hostOf(pr.url), ["-H", "Accept: application/vnd.github.raw", `repos/${pr.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${pr.sha}`]);
 }
 
 /** Where `name` is defined in the pull request's repository at its head commit:
@@ -67,7 +73,7 @@ export async function fileAt(pr, path) {
 export async function definitions(pr, name, fromPath, { member = false } = {}) {
   if (!NAME.test(name)) return [];
   const dir = await cloneOf(pr);
-  if (!dir) throw new Error(L(`${pr.repo} のクローンが ~/ghq/github.com にないため、定義を探せません。`, `No clone of ${pr.repo} in ~/ghq/github.com, so definitions can't be looked up.`));
+  if (!dir) throw new Error(L(`${noClone(pr)}。定義を探せません。`, `${noClone(pr)}, so definitions can't be looked up.`));
   await ensureCommit(dir, pr);
   const family = FAMILIES.find((f) => f.exts.includes(ext(fromPath)));
   const escaped = name.replace(/\$/g, "\\$");
@@ -110,7 +116,7 @@ function byNearness(fromPath) {
  *  `git blame` tells: `{ sha, author, at (ms), summary }`, or null when the clone has no such line. */
 export async function blameLine(pr, path, line) {
   const dir = await cloneOf(pr);
-  if (!dir) throw new Error(L(`${pr.repo} のクローンが ~/ghq/github.com にないため、行の履歴を見られません。`, `No clone of ${pr.repo} in ~/ghq/github.com, so the line's history can't be read.`));
+  if (!dir) throw new Error(L(`${noClone(pr)}。行の履歴を見られません。`, `${noClone(pr)}, so the line's history can't be read.`));
   await ensureCommit(dir, pr);
   const r = await exec("git", ["-C", dir, "blame", "--porcelain", "-L", `${line},${line}`, pr.sha, "--", path], { timeout: 30000 });
   if (r.code !== 0) return null;
@@ -132,7 +138,7 @@ const MAX_REFS = 200;
 export async function references(pr, name, fromPath) {
   if (!NAME.test(name)) return { refs: [], total: 0 };
   const dir = await cloneOf(pr);
-  if (!dir) throw new Error(L(`${pr.repo} のクローンが ~/ghq/github.com にないため、参照を探せません。`, `No clone of ${pr.repo} in ~/ghq/github.com, so uses can't be looked up.`));
+  if (!dir) throw new Error(L(`${noClone(pr)}。参照を探せません。`, `${noClone(pr)}, so uses can't be looked up.`));
   await ensureCommit(dir, pr);
   const family = FAMILIES.find((f) => f.exts.includes(ext(fromPath)));
   const globs = family ? family.exts.map((e) => `*.${e}`) : [];
@@ -157,7 +163,7 @@ function inCode(text, name, lang) {
 async function gopls(pr, name, path, line, mode, nth) {
   if (!NAME.test(name) || ext(path) !== "go") throw new Error(L("Go のファイルではありません", "Not a Go file"));
   const dir = await cloneOf(pr);
-  if (!dir) throw new Error(L(`${pr.repo} のクローンが ~/ghq/github.com にありません`, `No clone of ${pr.repo} in ~/ghq/github.com`));
+  if (!dir) throw new Error(noClone(pr));
   await ensureCommit(dir, pr);
   const r = await exec("sh", [`${appHome()}/mods/pr-review/gopls-refs.sh`, dir, pr.sha, path, String(line ?? 1), name, mode, String(nth)], { timeout: 180000 });
   if (r.code === 2) throw new Error(L("gopls が見つかりません（go install golang.org/x/tools/gopls@latest で入ります）", "gopls not found (go install golang.org/x/tools/gopls@latest installs it)"));

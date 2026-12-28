@@ -15,8 +15,8 @@
 
 import { exec, appHome, home, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { cloneOf, ensureCommit } from "./code.js";
-import { gh } from "./github.js";
+import { cloneOf, ensureCommit, noClone } from "./code.js";
+import { api, hostOf } from "./github.js";
 import { L } from "./i18n.js";
 
 // How much of the diff goes into the request; the agent reads the files for the rest.
@@ -26,10 +26,10 @@ const MAX_FINDINGS = 12;
 // The linked documents read: how many, and how much of each.
 const MAX_DOCS = 5;
 const MAX_DOC = 40000;
-// A file shown on GitHub (`https://github.com/<owner>/<repo>/blob/<ref>/<path>`) whose path ends in
+// A file shown on GitHub (`https://<host>/<owner>/<repo>/blob/<ref>/<path>`) whose path ends in
 // a text document's extension; the path stops there, so "…/adr.md）" or "(…/adr.md)" leaves the
 // bracket out. A ref with a slash in it (a branch `feat/x`) is read as ref `feat`, and fails.
-const DOC_LINK = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/blob\/([^/\s]+)\/([^\s#?)>\]]+?\.(?:md|markdown|mdx|txt|adoc|rst))(?![\w.])/gi;
+const DOC_LINK = /https:\/\/([\w.-]+)\/([\w.-]+\/[\w.-]+)\/blob\/([^/\s]+)\/([^\s#?)>\]]+?\.(?:md|markdown|mdx|txt|adoc|rst))(?![\w.])/gi;
 // An agent may read for a while on a large pull request; exec allows ten minutes at most.
 const TIMEOUT = 600000;
 // The agents that can research, by their key in Herdr's table of programs (knownAgents()): each one's
@@ -92,19 +92,21 @@ export async function readResearch(pr) {
 /**
  * The documents the description links to on GitHub (design documents, ADRs), as they are at the
  * linked ref, through gh: `[{ url, repo, ref, path, text }]`, or `error` in place of `text` when one
- * can't be read (no access, gone). The first MAX_DOCS, each once.
+ * can't be read (no access, gone). The first MAX_DOCS, each once. Only those on github.com or the pull
+ * request's own GitHub: its author writes the links, and gh would ask any host they name.
  */
-export async function linkedDocs(body) {
+export async function linkedDocs(pr, body) {
   const docs = [];
   for (const m of body.matchAll(DOC_LINK)) {
     if (docs.length >= MAX_DOCS) break;
-    const [url, repo, ref, raw] = m;
+    const [url, host, repo, ref, raw] = m;
+    if (host !== "github.com" && host !== hostOf(pr.url)) continue;
     // GitHub shows a path with non-ASCII letters percent-encoded; people paste either.
     const path = /%[0-9A-Fa-f]{2}/.test(raw) ? decodeURIComponent(raw) : raw;
-    if (docs.some((d) => d.repo === repo && d.ref === ref && d.path === path)) continue;
+    if (docs.some((d) => hostOf(d.url) === host && d.repo === repo && d.ref === ref && d.path === path)) continue;
     const doc = { url, repo, ref, path };
     try {
-      doc.text = await gh(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`]);
+      doc.text = await api(host, ["-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`]);
     } catch (e) {
       doc.error = String(e?.message ?? e);
     }
@@ -279,9 +281,9 @@ export async function runResearch(pr, { body, diff, files, mine, agent = "claude
     ? L(`config.json の research.${agent}.effort は ${spec.efforts.join(" / ")} のどれかにしてください（${effort}）`, `config.json's research.${agent}.effort must be one of ${spec.efforts.join(" / ")} (${effort})`)
     : L(`${spec.name} には effort を指定できません（config.json の research.${agent}.effort）`, `${spec.name} takes no effort (config.json's research.${agent}.effort)`));
   const clone = await cloneOf(pr);
-  if (!clone) throw new Error(L(`${pr.repo} のクローンが ~/ghq/github.com にありません`, `No clone of ${pr.repo} in ~/ghq/github.com`));
+  if (!clone) throw new Error(noClone(pr));
   await ensureCommit(clone, pr);
-  const docs = await linkedDocs(body);
+  const docs = await linkedDocs(pr, body);
   await fs.mkdir(dir(), { recursive: true });
   const req = `${fileOf(pr)}.request.md`, schema = `${fileOf(pr)}.schema.json`;
   await fs.writeFile(req, request(pr, { body: body.slice(0, MAX_BODY), diff, mine, docs, inText: agent === "cursor" }));

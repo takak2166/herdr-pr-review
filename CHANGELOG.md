@@ -3,6 +3,23 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## v0.16.0 — 2026-12-28
+
+- Pull requests on a company's own GitHub (`<name>.ghe.com`) are in the lists beside github.com's, and are
+  read, commented on and merged there. It takes `gh` 2.81 or later, signed in to that GitHub. Their clones
+  are looked for at `~/ghq/<host>/<owner>/<repo>`.
+- `Resolve` on a thread, and `Reopen` on a resolved one, in the diff and in the Markdown preview.
+- `Commits` shows one commit's changes at a time, and `Since` what changed since your last review. Comments
+  written there go on the pull request's own lines.
+- `Ask` beside `Copy` on selected lines puts them in your next question to the agent, with their file and
+  line numbers.
+- The `Local` tab lists the branches on your Mac that moved in the last two weeks, to review before there is
+  a pull request. Uncommitted changes and new files are included, and your folder stays as it is.
+  `Hand to an agent` gives your comments to a coding agent that fixes them there; `Since` then shows what it
+  changed.
+- New commands, without a key until you give them one: `pr-review.next-commit`, `pr-review.prev-commit`,
+  `pr-review.since-review` and `pr-review.ask-lines`.
+
 ## v0.15.0 — 2026-12-28
 
 - Large diffs no longer freeze the screen: a long or minified file used to leave it at "loading", with

@@ -566,13 +566,14 @@ export function testsPane(v, t) {
     .tooltip(tip).on_click((_e, cx) => { s.scope = id; v.testsRows = null; cx.notify(); }).child(label);
   const empty = (text) => div().p(16).text_size(12).text_color(t.dim).child(text);
   return v_flex().flex_1().min_w(0).min_h(0)
-    .when(s.scope !== "file", (el) => el.child(h_flex().h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+    // Where the bar is narrow, what is on its right goes on a line of its own.
+    .when(s.scope !== "file", (el) => el.child(h_flex().min_h(36).flex_none().px(10).py(4).gap(6).items_center().flex_wrap().border_b(1).border_color(t.border)
       .child(tab("pr", n ? L(`PR の変更（追加 ${n.added}・変更 ${n.changed}・削除 ${n.removed}）`, `This PR (+${n.added} ~${n.changed} −${n.removed})`) : L("PR の変更", "This PR"), L("この PR で追加・変更・削除されたテストケース", "Test cases this pull request adds, changes or removes")))
       .child(tab("all", s.all ? L(`全体（${s.all.total}）`, `All (${s.all.total})`) : L("全体", "All"), L("head の時点のテストを全部、フォルダごとに", "Every test at the head commit, by folder")))
-      .child(div().flex_1())
-      .when(s.scope === "all", (el) => el.child(div().w(280).flex_none().child(v.inputBox("tests-search", v.testsSearch, L("ケース・関数・パスで絞り込む", "Filter by case, function or path"), t))))
-      .when(s.scope === "all" && Boolean(data) && Boolean(v.testsSearch.value().trim()), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L(`${data.n} 件`, `${data.n} found`))))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(L("Go のテスト", "Go tests")))))
+      .child(h_flex().flex_1().flex_basis(s.scope === "all" ? 200 : 64).min_w(0).gap(6).items_center().justify_end()
+        .when(s.scope === "all", (el) => el.child(div().w(280).min_w(0).child(v.inputBox("tests-search", v.testsSearch, L("ケース・関数・パスで絞り込む", "Filter by case, function or path"), t))))
+        .when(s.scope === "all" && Boolean(data) && Boolean(v.testsSearch.value().trim()), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L(`${data.n} 件`, `${data.n} found`))))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(L("Go のテスト", "Go tests"))))))
     .when(busy, (el) => el.child(empty(s.scope === "all" ? L("テストを全部読んでいます…", "Reading every test…") : L("PR の前後のテストを読んでいます…", "Reading the tests before and after the PR…"))))
     .when(Boolean(error), (el) => el.child(div().p(16).text_size(12).text_color(t.blocked).child(error)))
     // A short list is a plain scroll area (rows with their own handlers); a long one (every test)

@@ -260,16 +260,21 @@ function zoomView(v, t) {
   const button = (id, label, on, act, tip) => div().id(id).flex_none().px(8).h(24).flex().items_center().rounded(R.sm).text_size(12)
     .bg(on ? t.selected : t.surface).text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
     .when(Boolean(tip), (el) => el.tooltip(tip)).on_click((_e, cx) => { cx.stop_propagation(); act(); cx.notify(); }).child(label);
+  // Where one row doesn't hold it all, the sizes and how to move it go under the rest: closing stays in its corner.
+  const narrow = (v.previewPaneW ?? 900) < 640;
+  const hint = div().min_w(0).truncate().text_size(11).text_color(t.dim).child(L("ドラッグで移動", "Drag to move"));
+  const sizes = h_flex().flex_none().gap(narrow ? 2 : 4).children(ZOOMS.filter(fits).map((n) => button(`pv-zoom-${n}`, `${n}×`, z.scale === n, () => rescale(n))));
   return v_flex().id("pv-zoom").absolute().inset_0().bg(t.background)
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .child(h_flex().h(36).flex_none().px(12).gap(4).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().text_size(12).text_color(t.muted).child(`${lineLabel(z.block.start, z.block.end)} · Mermaid`))
-      .child(div().flex_none().pl(12).text_size(11).text_color(t.dim).child(L("ドラッグで移動", "Drag to move")))
-      .child(div().flex_1())
-      .children(ZOOMS.filter(fits).map((n) => button(`pv-zoom-${n}`, `${n}×`, z.scale === n, () => rescale(n))))
-      .child(div().w(8))
-      .child(button("pv-zoom-comment", L("この図にコメント", "Comment on this diagram"), false, () => { const b = z.block; close(); pick(v, b.start, b.end, lineLabel(b.start, b.end)); }))
-      .child(button("pv-zoom-close", L("閉じる", "Close"), false, close, L("拡大をやめる", "Stop enlarging"))))
+    .child(v_flex().flex_none().px(narrow ? 8 : 12).border_b(1).border_color(t.border)
+      .child(h_flex().h(35).gap(4).items_center()
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(`${lineLabel(z.block.start, z.block.end)} · Mermaid`))
+        .when(!narrow, (el) => el.child(hint.pl(12)))
+        .child(div().flex_1())
+        .when(!narrow, (el) => el.child(sizes).child(div().w(8)))
+        .child(button("pv-zoom-comment", L("この図にコメント", "Comment on this diagram"), false, () => { const b = z.block; close(); pick(v, b.start, b.end, lineLabel(b.start, b.end)); }))
+        .child(button("pv-zoom-close", L("閉じる", "Close"), false, close, L("拡大をやめる", "Stop enlarging"))))
+      .when(narrow, (el) => el.child(h_flex().pb(6).gap(4).items_center().justify_between().child(hint).child(sizes))))
     .child(div().id("pv-zoom-area").flex_1().min_h(0).relative().overflow_hidden()
       .when(Boolean(z.drag), (el) => el.cursor_grabbing()).when(!z.drag, (el) => el.cursor_grab())
       .on_size_change((size, cx) => { z.areaW = unzoom(size.width); z.areaH = unzoom(size.height); cx.notify(); })

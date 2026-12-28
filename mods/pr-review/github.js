@@ -21,7 +21,7 @@ function whyOf(stdout) {
 }
 
 const PR_FIELDS = `
-  number title url isDraft updatedAt createdAt
+  number title url state isDraft updatedAt createdAt
   author { login __typename }
   repository { nameWithOwner name defaultBranchRef { name } }
   baseRefName headRefName headRefOid additions deletions changedFiles reviewDecision
@@ -46,6 +46,7 @@ const slim = (n) => ({
   url: n.url,
   number: n.number,
   title: n.title,
+  state: n.state,
   draft: n.isDraft,
   updatedAt: n.updatedAt,
   createdAt: n.createdAt,

@@ -26,8 +26,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    request, `Draft`, a pencil when you have drafts, review decision, checks icon, age. A pull request
    whose base is in the same group sits right under it, set in 16px with a corner icon.
 2. **The pull request's bar**: title, `owner/repo #n`, author, `head → base`, `+add −del`, file
-   count, status tags (dot or icon + word: Draft, Approved / Changes requested / Review required,
-   checks; research counts by severity, `must n` `should n` `nits n`, when there are findings), and at the end of
+   count, status tags (dot or icon + word: Draft, Approved / Changes requested / Review required, or Merged / Closed
+   in their place, checks; research counts by severity, `must n` `should n` `nits n`, when there are findings), and at the end of
    that row `Open on GitHub` (a link with an icon). Buttons in groups split by a thin line, beside the title, or under
    it (on more than one row if need be) where the title would get less than 320px: a segmented `Diff | Code | Tests`; `Details`, `Research`, `Ask <agent>` (`Ask Claude Code`); `Submit review` (with the draft count),
    on your own pull request `Run CI again` (when its checks failed) and `Merge`.
@@ -76,7 +76,10 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   more models in `config.json`'s `research.<agent>.models`, the one picked follows the agent's name
   (its `label`; the tip lists them all) and a click picks the next; kept per agent
   (`pr-review.model-<n>`), used for research and Ask (`--model`, `-m` for Codex).
-- **Lists** load every 5 minutes and on `Reload`; a 502 from GitHub's search is retried once.
+- **Lists** load every 5 minutes and on `Reload`; a 502 from GitHub's search is retried once. The pull request shown
+  follows: its state (asked for by itself when it is in no list any more), and its comments and checks when they
+  changed, the line being read staying in place. Not after a push: comments then have the new diff's lines, so they
+  wait until that is loaded.
 - **Groups** come from rules: your draft → Watching; your pull request with failing checks, changes
   requested or approved → To fix, else Waiting; a review request → To review (Watching for a draft or
   a bot, Waiting when checks fail); you reviewed and it was pushed since → To review, else Waiting;

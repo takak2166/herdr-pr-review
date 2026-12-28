@@ -342,7 +342,8 @@ const ciOf = (pr) => ({
   PENDING: ["circle-dot", L("チェック実行中", "Checks running"), "ansi3"], EXPECTED: ["circle-dot", L("チェック待ち", "Checks expected"), "ansi3"],
 })[pr.ci] ?? ["circle-help", L("チェックなし", "No checks"), "dim"];
 const failing = (pr) => pr.ci === "FAILURE" || pr.ci === "ERROR";
-const decisionOf = (pr) => ({
+// Merged or closed, the review is over: that stands in the decision's place.
+const decisionOf = (pr) => ({ MERGED: [L("マージ済み", "Merged"), "ansi5"], CLOSED: [L("クローズ済み", "Closed"), "dim"] })[pr.state] ?? ({
   APPROVED: [L("承認済み", "Approved"), "ansi2"], CHANGES_REQUESTED: [L("修正の依頼", "Changes requested"), "ansi1"], REVIEW_REQUIRED: [L("レビュー待ち", "Review required"), "ansi3"],
 })[pr.decision] ?? null;
 
@@ -871,10 +872,15 @@ export default class PrReview extends View {
         this.listError = null;
         this.relate();
         this.count();
-        // The picked one may have been merged meanwhile; otherwise it follows its new state, all but the head
-        // commit: the lines on screen are those of `sha`, and `latest` is what the head is now.
-        const now = this.picked && this.all.get(this.picked.url);
-        if (now) this.picked = { ...now, sha: this.picked.sha, latest: asked > this.headAt ? now.sha : this.picked.latest };
+        // The picked one follows its new state, all but the head commit: the lines on screen are those of `sha`,
+        // and `latest` is what the head is now. In no list (approved, merged, opened from the map), it is asked
+        // for by itself. What was said on it and its checks are read again when they changed, but not after a push:
+        // GitHub then gives the comments' lines as they are in the new diff, not in the one on screen.
+        const was = this.picked, now = was && (this.all.get(was.url) ?? await onePr(was.url).catch(() => null));
+        if (now && this.picked?.url === was.url) {
+          this.picked = { ...now, sha: this.picked.sha, latest: asked > this.headAt ? now.sha : this.picked.latest };
+          if (now.sha === this.picked.sha && (now.updatedAt !== was.updatedAt || now.ci !== was.ci)) this.readAgain(this.picked, cx);
+        }
         if (!this.picked && this.shown().length) this.pick(this.groups()[0].rows[0].pr, cx);
         this.listAt = Date.now();
         save("lists", this.lists);
@@ -940,15 +946,31 @@ export default class PrReview extends View {
     cx.spawn(async (cx) => { this.avatars = { ...this.avatars, ...(await avatarsOf(detail.avatars)) }; cx.notify(); });
   }
 
-  // Reads a pull request's details again after something was sent, changed or deleted there, to show it.
+  // Reads a pull request's details again after something was sent, changed or deleted there, by you or by others.
   // The write itself went through: a failure here says only that.
   async readAgain(pr, cx) {
     try {
       const detail = await prDetail(pr);
       if (this.picked?.url !== pr.url) return;
       this.detailNote = null;
+      if (detail.body !== this.detail?.body) this.loadPics(pr, detail.body, cx);
       this.takeDetail(detail, cx);
+      const rows = this.rows, mid = this.diffScroll.offset().y > 0 ? this.rowAt(this.diffScroll.viewport_size().height / 2)?.i : null;
       this.rebuild();
+      // What is kept by row (the line last pressed, the comment jumped to, the selection, the line being read)
+      // moves along with it: comments may stand above it now.
+      const id = (r) => r.comment?.id ?? r.draft ?? r.finding ?? r.left ?? r.right ?? r;
+      const at = (i) => { const k = rows[i] ? this.rows.findIndex((r) => r.kind === rows[i].kind && id(r) === id(rows[i])) : -1; return k < 0 ? null : k; };
+      this.diffAt = at(this.diffAt);
+      this.jumped = at(this.jumped);
+      if (this.sel && this.sel.side !== "code") {
+        const from = at(this.sel.a.row), to = at(this.sel.b.row);
+        this.sel = from == null || to == null ? null : { ...this.sel, a: { ...this.sel.a, row: from }, b: { ...this.sel.b, row: to } };
+      }
+      const read = at(mid);
+      if (read != null && read !== mid) this.diffScroll.scroll_to_item(read, "center");
+      // The search keeps its matches by row, too: the next Enter looks again.
+      if (this.view !== "code") this.findKey = null;
       cx.notify();
     } catch (e) {
       notify({ title: L("コメントを読み直せませんでした", "Could not read the comments again"), body: L(`${pr.repoName} #${pr.number} の画面は古いままです。開き直してください。`, `${pr.repoName} #${pr.number} still shows the old ones: open it again.`) + `\n${String(e?.message ?? e).slice(0, 160)}`, level: "warning" });
@@ -1028,16 +1050,18 @@ export default class PrReview extends View {
         this.rebuild();
         cx.notify();
       }, (e) => { if (still()) { this.detailNote = String(e?.message ?? e); cx.notify(); } });
-      // The list may be minutes old: the head commit is asked for along with the diff.
-      const head = onePr(pr.url).then((x) => x.sha, () => pr.sha);
+      // The list may be minutes old: its state now, with the head commit, is asked for along with the diff.
+      const fresh = onePr(pr.url).catch(() => null);
       // GitHub's Viewed marks come with the diff, so the first file shown is the first one not viewed.
       const viewed = viewedFiles(pr).then((v) => v, (e) => ({ error: String(e?.message ?? e) }));
       try {
         const diff = await prDiff(pr, (text) => { if (still()) { this.note = text; cx.notify(); } });
         if (!still()) return;
-        const v = await viewed, sha = await head;
+        const v = await viewed, now = await fresh;
         if (!still()) return;
-        if (sha !== this.picked.sha) { this.picked = { ...this.picked, sha }; this.research = null; readFound(this.picked); }
+        const moved = now && now.sha !== this.picked.sha;
+        if (now) this.picked = { ...this.picked, ...now };
+        if (moved) { this.research = null; readFound(this.picked); }
         this.viewedOn = v.error ? null : { url: pr.url, id: v.id, viewed: v.viewed };
         this.diffText = diff;
         const lines = diff.split("\n");

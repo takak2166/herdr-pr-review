@@ -2,12 +2,13 @@
 
 // A line longer than this is cut for display: generated files have lines of hundreds of kilobytes.
 const MAX_COLS = 1000;
-// Tabs become spaces up to the next multiple of four. The line is cut first: the pattern
-// rescans a tabless tail from every position, which never ends on a very long line.
-export const untab = (line) => {
-  const text = line.length > MAX_COLS ? `${line.slice(0, MAX_COLS)} …` : line;
-  return text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4)) : text;
+// Tabs become spaces up to the next multiple of four. Split at the tabs: a pattern for the text before
+// each one rescans a tabless tail from every position, which took most of the time a diff has to be read in.
+export const expandTabs = (text) => {
+  const parts = text.split("\t"), last = parts.pop();
+  return parts.map((s) => s.padEnd(s.length - s.length % 4 + 4)).join("") + last;
 };
+export const untab = (line) => expandTabs(line.length > MAX_COLS ? `${line.slice(0, MAX_COLS)} …` : line);
 
 // Files a tool writes (generated code, lock files, API descriptions, snapshots): listed last, dimmed.
 const isGenerated = (path) => /(^|\/)(__generated__|generated|gen)\/|\.pb\.go$|\.pb\.gw\.go$|\.gen\.\w+$|_gen\.go$|\.generated\.\w+$|(^|\/)mocks?\/mock\.go$|(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum|Cargo\.lock|mise\.lock|actions\.lock)$|swagger\.json$|openapi\.(json|ya?ml)$|\.snap$|\.msw\.ts$/.test(path);

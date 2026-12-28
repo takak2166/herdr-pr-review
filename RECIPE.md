@@ -298,7 +298,13 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   blame tag too) makes the whole list draw nothing: draw plain text there.
 - `TextEncoder` does not exist in this runtime: decode git's octal-quoted paths via percent-encoding
   and `decodeURIComponent`.
-- Cut lines over 1000 columns before untabbing; minified files otherwise stall the regex.
+- Cut lines over 1000 columns before untabbing, and untab by splitting at the tabs: a regex that looks from the
+  line's start for each tab stalls on minified files.
+- Herdr ends a run of the script that takes half a second, and nothing after it runs, not even a `catch`: the
+  diff stays loading and the command loop is gone. Color a file's lines 150 ms at a time, and pair a split row's
+  sides only when the row is drawn.
+- A virtual list takes at most 10,000 rows; with more, the whole screen can't be drawn. A file with more is cut
+  there, its last row saying `… (the rest is on GitHub)`.
 - An exception in the command loop ends it silently: catch per command and notify. Two methods with
   one name in a class: the later wins without a word.
 - Mermaid puts labels in HTML (`foreignObject`), which Herdr's SVG renderer doesn't draw: turn

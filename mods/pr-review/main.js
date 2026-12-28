@@ -12,7 +12,7 @@ import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrol
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys } from "herdr";
 import * as fs from "fs/promises";
 import { searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imageFile, avatarsOf, plainLogin } from "./github.js";
-import { parseDiff, treeOrder } from "./diff.js";
+import { parseDiff, treeOrder, expandTabs } from "./diff.js";
 import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
@@ -26,6 +26,8 @@ import { loadMerge, rerunCi, mergePane } from "./merge.js";
 const LIST_MS = 300000;
 // A diff longer than this many lines is cut (GitHub has the rest).
 const MAX_LINES = 20000;
+// So is one file with more rows than the app's list takes (with any more, the whole screen can't be drawn).
+const MAX_ROWS = 10000;
 // A tab of your own (config.json `tabs`) lists up to this many pull requests.
 const TAB_LIMIT = 200;
 // Shapes follow the Nest UI design system: radii of 4 / 8 / 12 or full, spacing on a 4px grid,
@@ -136,8 +138,10 @@ const PLAIN_MAX = 1500;
 const CHIP_W = 52;
 // The space between a comment's Edit and Delete chips.
 const CHIP_GAP = 4;
-// Tabs to spaces for the code view (the diff does this when it reads the patch).
-const untabLine = (text) => (text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4)) : text);
+// The app ends a run of this script that takes half a second, and nothing after it runs, not even a catch:
+// a diff stays "loading", and the loop that takes the keys is gone. So a long file's lines are colored for
+// this many ms at a time (colorFile).
+const COLOR_MS = 150;
 const WIDE = /[\u2e80-\uffff]/;
 /** How wide `text` is in the diff's font, px. */
 function textWidth(text) {
@@ -207,6 +211,12 @@ function spans(text, bold = false) {
 // (code has no spaces to wait for). Always at least one piece, so an empty line keeps its row.
 function wrapCode(text, width) {
   const out = [];
+  // Nothing wide in it, as in most code: every piece holds as many characters.
+  if (!WIDE.test(text)) {
+    const n = Math.max(1, Math.floor(width / HIT_W));
+    for (let i = 0; i === 0 || i < text.length; i += n) out.push(text.slice(i, i + n));
+    return out;
+  }
   let part = "", used = 0;
   for (const ch of text) {
     // The diff's monospace font, as wide as a pointer measures it.
@@ -1113,17 +1123,14 @@ export default class PrReview extends View {
         if (failed) throw failed;
         if (raw.includes("\0")) throw new Error(L("バイナリのファイルは表示できません。", "A binary file can't be shown."));
         const text = raw.length > MAX_CODE ? `${raw.slice(0, MAX_CODE)}\n${L("…（長いファイルのため、ここまでを表示しています）", "… (a long file: shown up to here)")}` : raw;
-        const lang = languageOf(path);
-        let state = null, widest = 0;
+        let widest = 0;
         const rows = text.replace(/\n$/, "").split("\n").map((l) => {
-          const line = untabLine(l);
+          const line = expandTabs(l);
           widest = Math.max(widest, textWidth(line));
-          if (!lang) return { text: line, segs: [{ text: line, kind: null }] };
-          const h = highlightLine(line, lang, state);
-          state = h.state;
-          return { text: line, segs: h.segs };
+          return { kind: " ", text: line };
         });
         this.code = { path, rows, width: Math.max(300, widest + HIT_W + 80) };
+        this.colorFile(this.code);
         if (name) this.mark = name;
         this.codeAt = line != null ? Math.min(rows.length - 1, Math.max(0, line - 1)) : 0;
         this.scrollCode(this.codeAt, line != null ? "center" : "top", cx);
@@ -1446,7 +1453,7 @@ export default class PrReview extends View {
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(i === this.codeAt, (e) => e.bg(t.selected))
       .child(div().w(48).flex_none().text_right().text_color(i === this.codeAt ? t.foreground : t.dim).child(String(i + 1)))
       .child(h_flex().flex_1().min_w(0).whitespace_nowrap().overflow_hidden().when((this.code?.rows.length ?? 0) <= PLAIN_MAX, (e) => e.cursor_text())
-        .children(this.codeLine(row.segs, t, this.selIn("code", i)))
+        .children(this.codeLine(row.segs ?? [{ text: row.text, kind: null }], t, this.selIn("code", i)))
         .when(i === this.codeAt, (e) => e.child(this.blameTag(t, (this.code?.rows.length ?? 0) > PLAIN_MAX))));
   }
 
@@ -1603,11 +1610,18 @@ export default class PrReview extends View {
     this.openCode(path, cx);
   }
 
-  // Colors a file's lines once (kept on the rows). Each side carries its own open comment or string:
-  // removed lines read on the old side, added lines on the new one, unchanged lines on both.
+  // Colors a file's lines once (kept on the rows), COLOR_MS at a time: draw() goes on with the rest, which
+  // stands in the text color until then. `colored` is the work left while there is some, then true.
   colorFile(file) {
-    if (!file || file.colored) return;
-    file.colored = true;
+    if (!file || file.colored === true) return;
+    file.colored ||= this.colors(file);
+    const end = Date.now() + COLOR_MS;
+    while (Date.now() < end) if (file.colored.next().done) { file.colored = true; return; }
+  }
+
+  // The coloring, a line or a pair of lines a step. Each side carries its own open comment or string:
+  // removed lines read on the old side, added lines on the new one, unchanged lines on both.
+  *colors(file) {
     const lang = languageOf(file.path);
     let oldState = null, newState = null;
     for (const row of file.rows) {
@@ -1619,6 +1633,7 @@ export default class PrReview extends View {
       row.segs = segs;
       if (row.kind !== "+") oldState = state;
       if (row.kind !== "-") newState = state;
+      yield;
     }
     // Removed lines pair with the added lines right after them, in order, for the words that changed.
     for (let k = 0; k < file.rows.length;) {
@@ -1626,7 +1641,7 @@ export default class PrReview extends View {
       const dels = [], adds = [];
       while (file.rows[k]?.kind === "-") dels.push(file.rows[k++]);
       while (file.rows[k]?.kind === "+") adds.push(file.rows[k++]);
-      for (let j = 0; j < Math.min(dels.length, adds.length); j++) if (dels[j].segs && adds[j].segs) markChanges(dels[j], adds[j]);
+      for (let j = 0; j < Math.min(dels.length, adds.length); j++) if (dels[j].segs && adds[j].segs) { markChanges(dels[j], adds[j]); yield; }
     }
   }
 
@@ -1795,16 +1810,17 @@ export default class PrReview extends View {
       // Each half wraps to its share of the pane: line number, mark and gaps take 64px of it, and a
       // little is kept spare, since the widths here are estimates of the font's.
       const halfText = Math.max(80, Math.floor(((this.paneW ?? 800) - 1) / 2) - HALF_X0 - 24);
-      // A wrapped line keeps its colors: each piece takes the slice of the line's pieces it covers.
+      // A wrapped line keeps its colors: each piece takes the slice of the line's pieces it covers. Worked out
+      // for the rows drawn or pointed at (`l` and `r` below); how many lines a row takes, for all of them.
       const pieces = (row) => {
         if (!row) return [[]];
         let at = 0;
         return wrapCode(row.text, halfText).map((p) => { const n = [...p].length, segs = sliceSegs(row.segs ?? [{ text: row.text, kind: null }], at, at + n); at += n; return segs; });
       };
+      const linesOf = (row) => (row ? wrapCode(row.text, halfText).length : 1);
       const pushPair = (left, right) => {
-        const l = pieces(left), r = pieces(right);
-        const lines = Math.min(40, Math.max(l.length, r.length));
-        push({ kind: "pair", left, right, l, r, lines }, lines * ROW_H);
+        const lines = Math.min(40, Math.max(linesOf(left), linesOf(right)));
+        push({ kind: "pair", left, right, get l() { return pieces(left); }, get r() { return pieces(right); }, lines }, lines * ROW_H);
       };
       // Removed lines pair with the added lines that follow them; an unchanged line stands on both sides.
       let gone = [], come = [], ends = [];
@@ -1844,6 +1860,16 @@ export default class PrReview extends View {
     if (old.length) {
       push({ kind: "outdated-head", count: new Set(old.map((c) => c.reply ?? c.id)).size }, ROW_H + 16);
       threadsOf(old, true);
+    }
+    // More than the list takes: the last of the file's lines go. The comments on them stay, after the line that says so.
+    if (rows.length > MAX_ROWS) {
+      let at = rows.length;
+      for (let over = rows.length - MAX_ROWS + 1; over > 0;) {
+        const { kind } = rows[--at];
+        if (kind.length < 2 || kind === "pair") { rows.splice(at, 1); sizes.splice(at, 1); over--; }
+      }
+      rows.splice(at, 0, { kind: "", text: L("…（続きは GitHub で見てください）", "… (the rest is on GitHub)"), path: file.path });
+      sizes.splice(at, 0, ROW_H);
     }
     this.rows = rows;
     this.sizes = sizes;
@@ -3627,6 +3653,10 @@ export default class PrReview extends View {
     if (this.role === "chat-head") return this.chatHead(t);
     this.openAsked(cx);
     this.readFull(cx);
+    // A long file, in the diff or the code, goes on being colored after this draw (colorFile). Not at once
+    // (0): the parts and the draws between them would count as one run.
+    const rest = [this.current(), ...this.cols.map((c) => c.code)].find((f) => f?.colored && f.colored !== true);
+    if (rest) cx.timer.after(20, (cx) => { this.colorFile(rest); cx.notify(); });
     ensurePreview(this, cx);
     ensureTests(this, cx);
     return div().id("review-root").flex().flex_row().size_full().min_h(0).bg(t.canvas).text_color(t.foreground)

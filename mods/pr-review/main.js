@@ -10,7 +10,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys } from "herdr";
-import { hosts, hostOf, repoUrl, searchPrs, onePr, prDetail, prDiff, submitReview, postReply, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imagesOf, avatarsOf, plainLogin } from "./github.js";
+import { hosts, hostOf, repoUrl, searchPrs, onePr, prDetail, prDiff, submitReview, postReply, setResolved, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imagesOf, avatarsOf, plainLogin } from "./github.js";
 import { parseDiff, treeOrder, expandTabs } from "./diff.js";
 import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
@@ -481,6 +481,8 @@ export default class PrReview extends View {
     this.avatars = {};
     // Resolved threads are folded; these (their first comments' ids) were opened.
     this.openResolved = new Set();
+    // The threads GitHub is being asked to resolve, or to take that back (toggleThread).
+    this.resolving = new Set();
     // Research (research.js): what the agent found for the pull request shown, whether it is drawn
     // in the diff, and the findings dismissed (per pull request and head commit; a finding with a
     // draft made from it counts as drafted). Handled findings fold to one row until opened.
@@ -1981,7 +1983,7 @@ export default class PrReview extends View {
           folded({ kind: "resolved", root, list, open, old });
           if (!open) continue;
         }
-        for (const c of list) comment({ kind: "thread", comment: c, root, old }, c.body);
+        for (const c of list) comment({ kind: "thread", comment: c, root, old, list: c === list[0] ? list : null }, c.body);
         drafts.forEach((d, index) => { if (d.reply === root) comment({ kind: "draft", draft: d, index }, d.body); });
       }
     };
@@ -2154,21 +2156,24 @@ export default class PrReview extends View {
     return { i: lo, y: y - tops[lo] };
   }
 
-  // A press on a chip of row `i`'s card: Copy on a draft or a finding copies it; on a comment of
-  // yours, Delete (at the right) deletes it and Edit (left of it) opens it for rewriting. True when it did.
+  // A press on a chip of row `i`'s card: Copy on a draft or a finding copies it; those of a thread's comment
+  // are threadChips'. True when it did.
   chipPressed(i, cx) {
     const row = this.rows[i];
     if (!this.hasChips(row)) return false;
     // The chip ends at the card's right edge, inside its padding (8) and border (1); the card starts
     // 58 in and is commentWidth() wide, a reply's indent taken off its width. It sits on the heading,
     // under the row's padding (4), the border and the card's padding (4); on a narrow card, on the line under that (`under`).
-    const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY, top = 9 + (row.under ? CARD_HEAD : 0);
-    if (x == null || y == null || y < top || y > top + CARD_HEAD) return false;
+    // A folded thread's is on its first line.
+    const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY, fold = row.kind === "resolved", top = fold ? 4 : 9 + (row.under ? CARD_HEAD : 0);
+    if (x == null || y == null || y < top || y > top + (fold ? ROW_H : CARD_HEAD)) return false;
     // The k-th chip from the right (0 the rightmost), or -1.
     const k = [0, 1, 2].find((n) => x >= right - (n + 1) * CHIP_W - n * CHIP_GAP && x <= right - n * (CHIP_W + CHIP_GAP)) ?? -1;
-    if (row.kind === "thread") {
-      if (k === 0) this.deletePressed(row.comment, cx);
-      else if (k === 1) this.startEdit(row.comment);
+    if (row.kind === "thread" || fold) {
+      const chip = this.threadChips(row)[k];
+      if (chip === "delete") this.deletePressed(row.comment, cx);
+      else if (chip === "edit") this.startEdit(row.comment);
+      else if (chip === "resolve") this.toggleThread(row.list, cx);
       else return false;
       return true;
     }
@@ -2182,9 +2187,38 @@ export default class PrReview extends View {
     return true;
   }
 
-  // A card with chips on it: a draft, a finding, or a comment you can rewrite and delete.
+  // A card with chips on it: a draft, a finding, or a thread's (threadChips).
   hasChips(row) {
-    return row?.kind === "draft" || row?.kind === "finding" || this.deletable(row);
+    return row?.kind === "draft" || row?.kind === "finding" || this.threadChips(row).length > 0;
+  }
+
+  // The chips of a thread's row, from the right: Delete and Edit on a comment of yours, and Resolve on the
+  // thread's first comment, or on its fold once it is resolved (`list`, its comments).
+  threadChips(row) {
+    return [...(this.deletable(row) ? ["delete", "edit"] : []), ...(row?.list?.[0].thread && (row.kind === "resolved" || !row.comment.resolved) ? ["resolve"] : [])];
+  }
+
+  // The word on the button that does it.
+  resolveWord(list) { return list[0].resolved ? L("未解決に", "Reopen") : L("解決", "Resolve"); }
+
+  // Resolves a thread (`list`, its comments) on GitHub, or takes that back. It shows at once and is undone
+  // if GitHub refuses it; until GitHub answers, another press on the thread does nothing.
+  toggleThread(list, cx) {
+    const pr = this.picked, { thread, resolved } = list[0];
+    if (!pr || this.resolving.has(thread)) return;
+    const show = (on) => { for (const c of list) c.resolved = on; this.rebuild(); };
+    this.resolving.add(thread);
+    this.openResolved.delete(list[0].reply ?? list[0].id);
+    show(!resolved);
+    cx.spawn(async (cx) => {
+      try { await setResolved(pr, thread, !resolved); }
+      catch (e) {
+        show(resolved);
+        notify({ title: resolved ? L("スレッドを未解決に戻せませんでした", "Could not unresolve the thread") : L("スレッドを解決できませんでした", "Could not resolve the thread"), body: String(e?.message ?? e).slice(0, 200), level: "warning" });
+      }
+      this.resolving.delete(thread);
+      cx.notify();
+    });
   }
 
   // A comment GitHub has that you wrote, which you can delete.
@@ -3186,12 +3220,16 @@ export default class PrReview extends View {
         .child(div().flex_none().font_bold().text_color(t.muted).child(row.away ? L(`差分に出ていない行のコメント（${row.count}）`, `Comments on lines not shown (${row.count})`) : L(`古い行のコメント（${row.count}）`, `Comments on outdated lines (${row.count})`)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(row.away ? L("この PR で変わっていない行に付いたもの", "On lines this pull request didn't change") : L("今の差分にない行に付いたもの。行番号はコメントしたときのもの", "On lines the diff no longer has; line numbers are from when they were written")));
     }
+    // A chip on a card, for copying what it says unless `label` names something else. The list's rows take no
+    // handlers: a press on it is told from one on the card by where it lands (chipPressed), so it is CHIP_W wide.
+    const copy = (id, label = L("コピー", "Copy")) => div().id(id).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).child(label);
     if (kind === "resolved") {
       const users = [...new Set(row.list.map((c) => `@${c.user}`))].join(", ");
       return this.foldedBox(row, i, t, [ico(row.open ? "chevron-down" : "chevron-right", 12, t.muted), ico("check", 12, t.ansi2),
         div().flex_none().font_bold().child(L("解決済み", "Resolved")), ...this.avatarsIn(row.list).map((p) => avatar(p, 14))],
         `${whereOld(row.old, row.list[0].line)}${users} · ${L(`${row.list.length} 件`, `${row.list.length} comment${row.list.length === 1 ? "" : "s"}`)}`,
-        row.open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"));
+        row.open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"), this.threadChips(row).length ? copy(`thread-resolve-${i}`, this.resolveWord(row.list)) : null);
     }
     if (kind === "finding-folded") {
       const f = row.finding;
@@ -3200,10 +3238,6 @@ export default class PrReview extends View {
         f.title, L("クリックで開く", "click to open"));
     }
     if (kind === "thread" || kind === "draft" || kind === "finding") {
-      // A copy chip on a finding's or a draft's card. The list's rows take no handlers: a press on it is
-      // told from one on the card by where it lands (chipPressed), so it is CHIP_W wide.
-      const copy = (id, label = L("コピー", "Copy")) => div().id(id).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium().text_color(t.muted)
-        .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).child(label);
       // A finding neither drafted nor dismissed yet (a nit is folded, not done).
       const open = (r) => r.how == null || r.how === "nit";
       if (kind === "finding") {
@@ -3221,15 +3255,15 @@ export default class PrReview extends View {
       if (mine) return this.commentBox(row, i, t, { who, color: t.accent, title: t.accent, bg: t.accent + "14", indent, action: copy(`draft-copy-${i}`) });
       // A comment of yours: its Delete chip, red and asking once more after the first press.
       const armed = this.deleteArmed === row.comment.id, busy = this.deleting === row.comment.id;
-      const remove = this.deletable(row) ? h_flex().flex_none().gap(CHIP_GAP)
-        .child(copy(`comment-edit-${i}`, L("編集", "Edit")))
-        .child(div().id(`comment-delete-${i}`).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium()
+      const chips = { resolve: () => copy(`thread-resolve-${i}`, this.resolveWord(row.list)), edit: () => copy(`comment-edit-${i}`, L("編集", "Edit")),
+        delete: () => div().id(`comment-delete-${i}`).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium()
           .bg(armed ? t.ansi1 : "#00000000").text_color(armed ? t.background : t.ansi1).cursor_pointer().hover((s) => s.bg(armed ? t.ansi1 : t.ansi1 + "26"))
-          .child(busy ? L("削除中", "Deleting") : armed ? L("もう一度", "Again") : L("削除", "Delete"))) : null;
+          .child(busy ? L("削除中", "Deleting") : armed ? L("もう一度", "Again") : L("削除", "Delete")) };
+      const has = this.threadChips(row).reverse(), action = has.length ? h_flex().flex_none().gap(CHIP_GAP).children(has.map((c) => chips[c]())) : null;
       // (The whole of what a second press does takes a card 580 wide.)
       const again = this.commentWidth() < 580 ? L("削除すると戻せません", "Deletes it for good") : L("もう一度押すと GitHub からこのコメントを削除します（元に戻せません）", "Press again to delete this comment from GitHub (can't be undone)");
       return this.commentBox(row, i, t, { who: armed ? again : who, photo: this.avatarsIn([row.comment])[0],
-        color: t.input, title: armed ? t.ansi1 : t.muted, bg: t.raised, indent, action: remove });
+        color: t.input, title: armed ? t.ansi1 : t.muted, bg: t.raised, indent, action });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .when(this.inRange(row), (e) => e.bg(t.accent + "2e"))
@@ -3261,14 +3295,14 @@ export default class PrReview extends View {
             .child(sp.text)) : [div().child(" ")]))));
   }
 
-  // A thread or a finding folded to one line: what it is (`marks`), what about, and how to open it.
-  foldedBox(row, i, t, marks, text, hint) {
+  // A thread or a finding folded to one line: what it is (`marks`), what about, how to open it, and a chip.
+  foldedBox(row, i, t, marks, text, hint, chip = null) {
     return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58).py(4)
       .child(h_flex().w(this.commentWidth()).flex_none().h_full().px(8).gap_x(6).items_center().rounded(8).border(1).border_color(t.border).bg(t.surface)
         .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(11).text_color(t.muted)
         .children(marks)
-        .when(row.under, (el) => el.flex_wrap().child(div().w_full().truncate().child(`${text} · ${hint}`)))
-        .when(!row.under, (el) => el.child(div().flex_1().min_w(0).truncate().child(text)).child(div().flex_none().text_color(t.dim).child(hint))));
+        .when(row.under, (el) => el.flex_wrap().when(Boolean(chip), (e) => e.child(div().flex_1()).child(chip)).child(div().w_full().truncate().child(`${text} · ${hint}`)))
+        .when(!row.under, (el) => el.child(div().flex_1().min_w(0).truncate().child(text)).child(div().flex_none().text_color(t.dim).child(hint)).when(Boolean(chip), (e) => e.child(chip))));
   }
 
   // While F12 or Shift+F12 waits for its answer (gopls can take seconds on a large module) or a file

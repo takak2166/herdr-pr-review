@@ -133,14 +133,14 @@ export async function prDetail(pr) {
     gh(["pr", "view", pr.url, "--json", "body,commits,reviews,comments,statusCheckRollup,mergeable,mergeStateStatus"]),
     api(host, ["--paginate", `repos/${pr.repo}/pulls/${pr.number}/comments?per_page=100`, "--jq",
       ".[] | {id, reply: .in_reply_to_id, path, line: (.line // .original_line), side: (.side // \"RIGHT\"), outdated: (.line == null and .subject_type != \"file\"), whole: (.subject_type == \"file\"), user: .user.login, avatar: .user.avatar_url, body, at: .created_at}"]),
-    // Whether each thread is resolved, and the pictures of those who reviewed or commented: only GitHub's
+    // Whether each thread is resolved (and may be, by you), and the pictures of those who reviewed or commented: only GitHub's
     // GraphQL API says so (the first 100 threads).
     api(host, ["graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]),
   ]);
   const d = JSON.parse(view);
-  const resolved = new Set();
+  const threadOf = new Map();
   const { reviewThreads, reviews, comments } = JSON.parse(found).data.repository.pullRequest;
-  for (const t of reviewThreads.nodes) if (t.isResolved) for (const c of t.comments.nodes) resolved.add(c.databaseId);
+  for (const t of reviewThreads.nodes) for (const c of t.comments.nodes) threadOf.set(c.databaseId, t);
   const lines = inline.split("\n").filter(Boolean).map((line) => JSON.parse(line));
   return {
     // Each commenter's picture, by login (plainLogin): its address on GitHub.
@@ -153,7 +153,8 @@ export async function prDetail(pr) {
     reviews: (d.reviews ?? []).filter((r) => r.state !== "PENDING").map((r) => ({ user: r.author?.login ?? "", state: r.state, body: r.body ?? "", at: r.submittedAt })),
     comments: (d.comments ?? []).map((c) => ({ user: c.author?.login ?? "", body: c.body ?? "", at: c.createdAt })),
     checks: (d.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context ?? "", state: c.conclusion || c.state || c.status || "" })),
-    threads: lines.map((c) => ({ ...c, resolved: resolved.has(c.id) })),
+    // `thread`: the id to resolve its thread by, or take that back; none when it isn't for you to do.
+    threads: lines.map((c) => { const t = threadOf.get(c.id); return { ...c, resolved: Boolean(t?.isResolved), thread: t?.viewerCanResolve || t?.viewerCanUnresolve ? t.id : null }; }),
   };
 }
 
@@ -317,7 +318,7 @@ export async function setViewed(pr, prId, path, on) {
 
 const THREADS = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) { nodes { databaseId } } } }
+    reviewThreads(first: 100) { nodes { id isResolved viewerCanResolve viewerCanUnresolve comments(first: 100) { nodes { databaseId } } } }
     reviews(last: 100) { nodes { author { login avatarUrl } } }
     comments(last: 100) { nodes { author { login avatarUrl } } } } } }`;
 const REPLY = `mutation($review: ID!, $thread: ID!, $body: String!) {
@@ -362,6 +363,14 @@ export async function submitReview(pr, { event, body, comments, replies = [] }) 
  *  comment has the id `to` (GitHub takes replies to a thread's first comment only). Everyone sees it. */
 export async function postReply(pr, to, body) {
   return JSON.parse(await api(hostOf(pr.url), ["--method", "POST", `repos/${pr.repo}/pulls/${pr.number}/comments/${to}/replies`, "-f", `body=${body}`], 60000));
+}
+
+const SETTLE = `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { clientMutationId } }`;
+const UNSETTLE = `mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { clientMutationId } }`;
+
+/** Resolves a review thread (`thread`, prDetail's), or takes that back. Everyone sees it. */
+export async function setResolved(pr, thread, on) {
+  await api(hostOf(pr.url), ["graphql", "-f", `query=${on ? SETTLE : UNSETTLE}`, "-f", `id=${thread}`]);
 }
 
 /** Deletes one of the pull request's line comments (GitHub lets only its author do it). */

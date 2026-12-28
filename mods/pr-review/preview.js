@@ -717,6 +717,7 @@ function commentList(v, t, items, old, under) {
         .child(md(`pv-t-${c.id}`, c.body))))
       .children((it.drafts ?? []).map((x, j) => draftRow(x, `${key}-${j}`)))
       .child(h_flex().gap(6).child(div().flex_1())
+        .when(Boolean(it.list[0].thread), (el) => el.child(small(`pv-resolve-${key}`, v.resolveWord(it.list), (cx) => v.toggleThread(it.list, cx))))
         .child(small(`pv-reply-${key}`, L("返信", "Reply"), () => { const last = it.list[it.list.length - 1]; v.startReply({ comment: last, root: it.root }); })));
   };
   return v_flex().min_h(0).border_color(t.border).bg(t.chrome)

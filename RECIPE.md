@@ -107,7 +107,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   a finding) saves what is written there as a draft unless it is still the text the box opened with;
   pressing the line or thread the box is open on only focuses it. `Cancel` discards. Resolved threads
   (`isResolved` from GraphQL) are folded to one `Resolved` row; a click opens or folds them again
-  (one with a draft reply stays open), in the diff and in the preview's column. Threads on outdated lines
+  (one with a draft reply stays open), in the diff and in the preview's column. `Resolve` on a thread's first comment and
+  `Reopen` on a resolved one's row do that on GitHub at once (`resolveReviewThread` / `unresolveReviewThread`), taken
+  back if GitHub refuses; they show only where GitHub lets you (`viewerCanResolve` / `viewerCanUnresolve`). Threads on outdated lines
   (REST `line` null; `original_line` kept) come after the file's lines in the diff, under `古い行のコメント（n）`,
   and after the file's comments in the preview's column, each labelled `古い行 L<n>`; they can be answered
   and a draft reply to one keeps its place. Comments on unchanged lines the diff leaves out come before those, under

@@ -17,7 +17,7 @@ import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
 import { fileAt, definitions, references, goplsReferences, goplsDefinition, goplsHover, warmGo, definitionBlock, blameLine, wordAt } from "./code.js";
-import { previewKind, ensurePreview, togglePreview, previewPane, pickLine, oldLine, avatar } from "./preview.js";
+import { previewKind, ensurePreview, togglePreview, previewPane, zoomOver, zoomView, pickLine, oldLine, avatar } from "./preview.js";
 import { readResearch, runResearch, severityRank, AGENTS, researchSetting } from "./research.js";
 import { ensureTests, showTests, testsPane, isGoTest, pressTestRow, wordDiff } from "./tests.js";
 import { loadMerge, rerunCi, mergePane } from "./merge.js";
@@ -38,6 +38,9 @@ const ico = (name, size, color) => svg(`mods/pr-review/icons/${name}.svg`).size(
 const ROW_H = 20;
 // The panes the person can widen or narrow by dragging the line beside them.
 const PANES = { list: { start: 360, min: 160, max: 640 }, files: { start: 250, min: 160, max: 560 }, side: { start: 400, min: 280, max: 800 } };
+// How wide the line between two panes is, and the least the panes beside the diff leave it: its cards whole (58 in, 180 wide).
+// And the least of the files over the diff: their heading and a line.
+const GRIP_W = 5, DIFF_MIN = 240, FILES_MIN = 57;
 
 // The two tabs that are always there, as on GitHub's Pull requests page; more come from config.json.
 const TABS = [
@@ -124,6 +127,11 @@ const HIT_W = 7.2, HIT_WIDE = 12;
 // Where text starts in a row: one column [+ 20][number 40][mark 8] with gaps of 12; a half of a
 // side-by-side row [+ 20][number 40][mark 8] with gaps of 8; a line of the code view [number 48] and 12.
 const ONE_X0 = 104, HALF_X0 = 92, PLUS_W = 24, CODE_X0 = 60;
+// The narrowest diff whose two sides stand side by side: each half's text still gets some 20 letters there.
+const SPLIT_MIN = 520;
+// How tall a card's heading is, and the narrowest card with its chips beside the heading: on a narrower one they
+// left no room for what the card is, so they go on a line of their own under it (`under`), as a folded card's text does.
+const CARD_HEAD = 18, CHIPS_BESIDE = 360;
 // The sizes above are at zoom 1, as the layout is written. A pointer's position arrives in the
 // window's pixels, which the person's zoom scales (settings.json `zoom`): these turn a position, or
 // an element's width, back into the layout's own pixels before it is compared with them.
@@ -134,6 +142,28 @@ const HOVER_MS = 450, HOVER_W = 640;
 // A file of up to this many lines is drawn whole in the code view, so a drag over its text selects it;
 // a longer file is drawn as a list of what is on screen. (The diff is always such a list.)
 const PLAIN_MAX = 1500;
+// The place you read in a list (the diff's, and each column's of the code) is kept as its view grows and shrinks: a pane
+// opened or closed beside it. The one who keeps it (`of`) knows what was last gone to (`wentTo`; null: the list's start),
+// whether that is still under way (`going`) and where the view was last known to be (`seen`). The list itself is
+// `{ of, y, h, end, to, near, there }`: how far down it the view is, how tall the view and the list are, the middle of what was
+// last gone to, how far off the view's middle going there can leave it, and whether it is only now gone there.
+// Where a view `h` tall is with `to` in its middle, as far as the list's ends let it.
+const centered = (to, h, end) => Math.max(0, Math.min(to - h / 2, end - h));
+// The place read in a view `h` tall, `y` px down: what was last gone to while the view is where that put it, else what is in
+// its middle, or the list's start.
+const placeIn = ({ to, end, near, there }, y, h) => (there || Math.abs(centered(to, h, end) - y) < near ? to : y > 0 ? y + h / 2 : 0);
+// Where the view was before it came to be as tall as it is: one that grows is pulled back from the list's end first, and tells
+// its size after that.
+const cameFrom = ({ of, y, h, end }) => (y + h >= end - 1 && of.seen > y ? of.seen : y);
+// Whether the place `p` is in a view: what a list went to is, unless it was scrolled away since.
+const inSight = (y, h, p) => p >= y && p <= y + h;
+// The list is asked to go to `what`: under way for the draw it is laid out after, and the next one, which finds it there.
+const goesTo = (of, what) => { of.wentTo = what; of.going = 2; };
+// Where the view is at a draw, or under the wheel. Elsewhere than it was left, it was scrolled by hand: what was last gone to
+// is no longer what is read, also once the view is back where that had put it (at an end of the list).
+const seenAt = (of, y) => { if (!of.going && Math.abs(y - of.seen) >= 1) of.wentTo = null; of.seen = y; };
+const drawnAt = (of, y) => { seenAt(of, y); if (of.going) of.going--; };
+const wheeledAt = (of, y) => { seenAt(of, y); of.going = 0; };
 // How wide the Copy chip on a draft's or a finding's card is, for telling a press on it from one on the card.
 const CHIP_W = 52;
 // The space between a comment's Edit and Delete chips.
@@ -229,6 +259,12 @@ function wrapCode(text, width) {
   return out;
 }
 
+// The same line's colored pieces (`segs`), broken where wrapCode breaks it.
+function wrapSegs(text, segs, width) {
+  let at = 0;
+  return wrapCode(text, width).map((p) => { const n = [...p].length, part = sliceSegs(segs, at, at + n); at += n; return part; });
+}
+
 // Punctuation that closes (。、」 and the like): a line doesn't start with it. Other characters break a
 // line one wide character early, so one of these can still end the line.
 const CLOSING = new Set("。、，．・：；？！）」』】〕〉》｝ー…,.:;!?)]}");
@@ -312,6 +348,10 @@ const decisionOf = (pr) => ({
 
 // Where a thread not drawn under its line belongs, before its author's name (see rebuild's threadsOf).
 const whereOld = (old, line) => (!old ? "" : `${old === "away" ? `L${line}` : oldLine(line)} · `);
+
+// What a row of the diff shows, the same in one column and in two: a line (of a side-by-side row, the one on its half
+// `h`: "l" before, else after), a comment, a draft or a finding.
+const shownOn = (r, h) => (r?.kind === "pair" ? (h === "l" ? r.left ?? r.right : r.right ?? r.left) : r?.comment ?? r?.draft ?? r?.finding ?? r);
 
 // What each column of the code view keeps for itself (the view can show two files side by side).
 // `this.<field>` reads and writes the column in use (`this.colAt`); see init() and inCol().
@@ -460,6 +500,8 @@ export default class PrReview extends View {
     this.forward = [];
     this.candidates = null;
     this.diffScroll = VirtualListScrollHandle.new();
+    // The place read in it (placeIn): what the row last gone to shows (shownOn).
+    this.wentTo = null; this.going = 0; this.seen = 0;
     // Where the Markdown preview is scrolled (preview.js): its blocks are the area's children.
     this.previewScroll = ScrollHandle.new();
     // The list of pull requests, scrolled to the one opened (`revealPick` asks for it once).
@@ -492,6 +534,9 @@ export default class PrReview extends View {
     this.warmed = new Set();
     // The row of the diff last clicked: where the code opens, and where Ctrl+- comes back to.
     this.diffAt = null;
+    // Of a side-by-side row, the half ("l" before, else after) that the row last clicked (`diffAt`), the marked name's
+    // (`markAt`) and the one being read (`view`) are each on.
+    this.halves = {};
     this.drag = null;
     this.dragged = false;
     this.codeAt = 0;
@@ -565,7 +610,7 @@ export default class PrReview extends View {
       const name = c.slice(7).replace(/[^A-Za-z0-9_$]/g, "");
       const re = new RegExp(`(?<![A-Za-z0-9_$])${name.replace(/\$/g, "\\$")}(?![A-Za-z0-9_$])`);
       const at = this.code.rows.findIndex((r) => re.test(r.text));
-      if (at >= 0) { this.mark = name; this.codeAt = at; this.scrollCode(at, "center", cx); }
+      if (at >= 0) { this.mark = name; this.codeAt = at; this.scrollCode(at, "center"); }
     } else if (c === "next" || c === "prev") {
       // In the order the list draws them: group by group, a stack under its base.
       const prs = this.groups().flatMap(({ rows }) => rows.map((r) => r.pr));
@@ -846,7 +891,7 @@ export default class PrReview extends View {
   // A column of the code view, empty: its file, place, marks, uses, history and search.
   newCol() {
     const col = { code: null, codeAt: 0, codeBusy: false, codeWait: null, codeNote: null, codeScroll: VirtualListScrollHandle.new(), codePlain: ScrollHandle.new(),
-      codeH: null, mark: null, markAt: -1, markWord: null, candidates: null, back: [], forward: [],
+      codeH: null, wentTo: null, asked: null, from: null, going: 0, seen: 0, mark: null, markAt: -1, markWord: null, candidates: null, back: [], forward: [],
       findOpen: false, findHits: [], findAt: -1, findKey: null, findInput: InputState.new({ placeholder: "" }) };
     // Typing in a column's search box searches that column, whichever was in use before.
     col.findInput.on("change", (_e, cx) => { this.inCol(col, () => this.runFind(cx)); cx.notify(); });
@@ -1026,7 +1071,7 @@ export default class PrReview extends View {
       if (path && this.files.some((f) => f.path === path)) {
         if (path !== this.current()?.path) { this.file = path; this.keepUnsent(); this.rebuild(); }
         const at = this.rowOfHeadLine(this.codeAt + 1);
-        if (at >= 0) { this.diffAt = at; this.scrollDiff(at); }
+        if (at >= 0) this.land("diffAt", at, (r) => r?.side === "RIGHT");
       }
       return;
     }
@@ -1089,7 +1134,7 @@ export default class PrReview extends View {
       const parts = (r) => (r.kind === "pair" ? [r.left, r.right] : [r]);
       let at = this.rows.findIndex((r) => parts(r).some((x) => inRange(x) && (x.kind === "+" || x.kind === "-")));
       if (at < 0) at = this.rows.findIndex((r) => parts(r).some(inRange));
-      if (at >= 0) { this.diffAt = at; this.scrollDiff(at); }
+      if (at >= 0) this.land("diffAt", at, inRange);
       return;
     }
     if (side !== "RIGHT" || line == null) return;
@@ -1139,7 +1184,7 @@ export default class PrReview extends View {
         this.colorFile(this.code);
         if (name) this.mark = name;
         this.codeAt = line != null ? Math.min(rows.length - 1, Math.max(0, line - 1)) : 0;
-        this.scrollCode(this.codeAt, line != null ? "center" : "top", cx);
+        this.scrollCode(this.codeAt, line != null ? "center" : "top");
         if (line != null) this.ensureBlame(cx);
       } catch (err) {
         this.codeNote = String(err?.message ?? err);
@@ -1149,9 +1194,13 @@ export default class PrReview extends View {
   }
 
   // Where you are now, to come back to: in the code, the file, the current line and the marked name;
-  // in the diff, the file, the row last clicked and the marked name.
+  // in the diff, the file, the row last clicked (its number, and what it shows: the numbers are others in one column
+  // than in two) and the marked name.
   place() {
-    if (this.view !== "code") { const f = this.current(); return f ? { view: "diff", file: f.path, row: this.diffHere(), mark: this.mark } : null; }
+    if (this.view !== "code") {
+      const f = this.current(), row = this.diffHere();
+      return f ? { view: "diff", file: f.path, row, shown: shownOn(this.rows[row], this.halves[this.diffAt == null ? "markAt" : "diffAt"]), mark: this.mark } : null;
+    }
     return this.code ? { view: "code", path: this.code.path, line: this.codeAt + 1, mark: this.mark } : null;
   }
 
@@ -1170,8 +1219,8 @@ export default class PrReview extends View {
     this.view = "diff";
     if (to.file !== this.current()?.path && this.files.some((f) => f.path === to.file)) { this.file = to.file; this.keepUnsent(); this.rebuild(); }
     this.mark = to.mark;
-    this.diffAt = Math.max(0, Math.min(to.row, this.rows.length - 1));
-    this.scrollDiff(this.diffAt);
+    const at = this.rowOf(to.shown);
+    this.land("diffAt", at >= 0 ? at : Math.max(0, Math.min(to.row, this.rows.length - 1)), (r) => at < 0 || r === to.shown);
   }
 
   // A click on a line of code makes it the current line and marks the name under the pointer.
@@ -1388,6 +1437,7 @@ export default class PrReview extends View {
   codeCol(t, k) {
     const c = this.code;
     const col = this.cols[k];
+    if (c) drawnAt(col, this.codeList(col).y);
     const two = this.cols.length > 1;
     const lines = k ? `code-lines-${k}` : "code-lines";
     // Two files side by side next to an open pane: the file's name (the folders alone would fill it), with the button that
@@ -1437,14 +1487,15 @@ export default class PrReview extends View {
           .when(Boolean(d.via), (el) => el.child(div().px(4).rounded(3).bg((d.via.kind === "rpc" ? t.ansi4 : d.via.kind === "gen" || d.via.kind === "iface" ? t.muted : t.ansi5) + "33").text_color(t.foreground).child(d.via.kind === "rpc" ? `gRPC ← ${/^pkg\/([^/]+)/.exec(d.path)?.[1] ?? L("別のサービス", "another service")}` : d.via.kind === "gen" ? L("生成コード", "generated") : d.via.kind === "iface" ? L("インターフェース", "interface") : L("実装", "impl"))))
           .child(`${d.path.split("/").slice(-3).join("/")}:${d.line}`)))))
       .when(Boolean(this.codeNote), (el) => el.child(div().px(12).py(6).flex_none().text_size(12).text_color(t.blocked).child(this.codeNote)))
-      .child(div().id("code-area").flex_1().min_h(0).relative().on_size_change((size) => { col.codeH = unzoom(size.height); col.codeW = unzoom(size.width); })
+      .child(div().id(k ? `code-area-${k}` : "code-area").flex_1().min_h(0).relative()
+        .on_size_change((size, cx) => { const was = col.codeH; col.codeH = unzoom(size.height); col.codeW = unzoom(size.width); if (this.keepCode(col, was)) cx.notify(); })
         .when(Boolean(c), (el) => el
           .child(div().id("code-x").absolute().inset_0().overflow_x_scrollbar().font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
             // Where the press lands across the lines (the list reports only which line).
             .child(div().id("code-content").w_full().min_w(c.width).h_full().on_mouse_down("left", (e, cx) => { this.pressX = unzoom(e.local_position?.x) ?? null; this.hideHover(cx); })
               .on_mouse_move((e, cx) => { const p = localOf(e); if (p) this.hoverMove("code", p, 0, col, cx); })
               .on_hover((on, cx) => { if (!on) this.hideHover(cx); })
-              .on_scroll_wheel((_e, cx) => this.hideHover(cx))
+              .on_scroll_wheel((_e, cx) => { wheeledAt(col, this.codeList(col).y); this.hideHover(cx); })
               .on_mouse_up("left", (_e, cx) => { if (this.sel?.active) { this.endSel(); cx.notify(); } })
               // A file of up to PLAIN_MAX lines is drawn whole, so a drag over its text selects it;
               // a longer one is drawn as a list of what is on screen, where text can't be selected.
@@ -1511,21 +1562,48 @@ export default class PrReview extends View {
 
   // Brings line `i` of the code view into view, however it is drawn now; "center" puts it in the
   // middle of the view (a definition jumped to), "top" at the top.
-  // The whole-file view can only be asked to show a line with the least scrolling, so the middle is
-  // reached in two steps: first the line half a view above it is shown, then, a frame later, the one
-  // half a view below. From either direction that leaves line `i` in the middle.
-  scrollCode(i, strategy, cx) {
-    const total = this.code?.rows.length ?? 0;
-    if (total > PLAIN_MAX) { this.codeScroll.scroll_to_item(i, strategy); return; }
-    const half = Math.max(0, Math.floor((this.codeH ?? 0) / ROW_H / 2) - 1);
-    if (strategy !== "center" || !half || !cx) { this.codePlain.scroll_to_item(i); return; }
-    const col = this.cols[this.colAt], path = col.code.path, plain = col.codePlain;
-    plain.scroll_to_item(Math.max(0, i - half));
-    cx.timer.after(50, (cx) => {
-      if (col.code?.path !== path) return;
-      plain.scroll_to_item(Math.min(total - 1, i + half));
-      cx.notify();
-    });
+  scrollCode(i, strategy) {
+    const col = this.cols[this.colAt];
+    if (strategy === "center" && this.codeList(col).whole) this.centerCode(col, i); else this.askCode(col, i, i, strategy);
+  }
+
+  // Line `i` of column `col` to the middle of its view. The whole-file view can only be asked to show a line with the least
+  // scrolling: so for the one that is at its top or bottom then. True when it scrolls.
+  centerCode(col, i) {
+    const { y, h, end, near } = this.codeList(col), to = centered((i + 0.5) * ROW_H, h, end);
+    col.wentTo = i;
+    if (Math.abs(to - y) < near) return false;
+    this.askCode(col, i, to < y ? Math.round(to / ROW_H) : Math.round((to + h) / ROW_H) - 1);
+    return true;
+  }
+
+  // Asks column `col` to show line `line`, for line `i` to be read: with the least scrolling, or (a longer file) in the middle.
+  askCode(col, i, line, strategy) {
+    const { area, y, h } = this.codeList(col), top = line * ROW_H;
+    // Where it leaves from; nowhere with the line in sight already.
+    col.from = top < y || top + ROW_H > y + h ? y : null;
+    col.asked = line;
+    goesTo(col, i);
+    if (strategy === "center") area.scroll_to_item(line, strategy); else area.scroll_to_item(line);
+  }
+
+  // The list of column `col`, for placeIn() and those with it.
+  codeList(col) {
+    const rows = col.code?.rows.length ?? 0, whole = rows <= PLAIN_MAX, area = whole ? col.codePlain : col.codeScroll;
+    const end = rows * ROW_H, h = col.codeH ?? 0, last = Math.max(0, end - h), mid = (i) => (i + 0.5) * ROW_H, top = col.asked * ROW_H;
+    let y = Math.min(area.offset().y, last);
+    // The whole-file view goes to the line it was asked for only after it is laid out, and says so a layout later: seen where it
+    // left from, it is where the least scrolling takes it.
+    if (whole && col.going && col.from != null && Math.abs(Math.min(col.from, last) - y) < 1) y = Math.max(0, Math.min(top, Math.max(y, top + ROW_H - h), last));
+    return { of: col, area, whole, y, h, end, to: mid(col.wentTo ?? 0), near: ROW_H, there: Boolean(col.going) && inSight(y, h, mid(col.asked)) };
+  }
+
+  // The code of column `col` shorter or taller (`was`: its height before; none the first time): the line read goes back to its
+  // middle, as in the diff (keepPlace). True when it scrolled.
+  keepCode(col, was) {
+    const list = this.codeList(col), p = was == null ? list.to : placeIn(list, cameFrom(list), was);
+    col.seen = list.y;
+    return list.end > 0 && this.centerCode(col, Math.min(list.end / ROW_H - 1, Math.floor(p / ROW_H)));
   }
 
   draftsOf() { return this.drafts[this.picked?.url] ?? []; }
@@ -1579,7 +1657,7 @@ export default class PrReview extends View {
     let before = null;
     this.rows.forEach((r, i) => { if (!code(r)) return; if (changed(r) && !(before && changed(before))) starts.add(i); before = r; });
     const at = this.stepRow((_r, i) => starts.has(i), by, this.stepFrom(by));
-    if (at >= 0) { this.diffAt = at; this.scrollDiff(at); }
+    if (at >= 0) this.land("diffAt", at);
   }
 
   // The next (or previous) finding of the research, file by file in the list's order, then line by
@@ -1709,11 +1787,16 @@ export default class PrReview extends View {
     return new RegExp(`(?<![A-Za-z0-9_$])${this.mark.replace(/\$/g, "\\$")}(?![A-Za-z0-9_$])`, "g");
   }
 
+  // Whether a line uses the marked name, as a test for many lines.
+  markTest() {
+    const re = this.markRe();
+    return (r) => Boolean(r?.text) && r.text.search(re) >= 0;
+  }
+
   // The rows of the shown file that use the marked name, in order.
   markRows() {
     if (!this.mark) return [];
-    const re = this.markRe();
-    const uses = (r) => Boolean(r?.text) && r.text.search(re) >= 0;
+    const uses = this.markTest();
     return this.rows.map((r, i) => ((r.kind === "pair" ? uses(r.left) || uses(r.right) : ["+", "-", " "].includes(r.kind) && uses(r)) ? i : -1)).filter((i) => i >= 0);
   }
 
@@ -1722,9 +1805,7 @@ export default class PrReview extends View {
     const rows = this.markRows();
     if (!rows.length) return;
     const now = rows.indexOf(this.markAt);
-    const to = rows[(now < 0 ? (by > 0 ? 0 : rows.length - 1) : (now + by + rows.length) % rows.length)];
-    this.markAt = to;
-    this.scrollDiff(to);
+    this.land("markAt", rows[(now < 0 ? (by > 0 ? 0 : rows.length - 1) : (now + by + rows.length) % rows.length)], this.markTest());
   }
 
   // A file whose changes are all on one side -- only added lines, or only removed ones (a new or a
@@ -1733,10 +1814,82 @@ export default class PrReview extends View {
     return Boolean(file) && (file.add === 0 || file.del === 0);
   }
 
+  // Whether the file's two sides can stand side by side: it has two, and there is room for them. (A pane open beside
+  // the diff can leave each half a few letters, and the ends of its lines out of sight.)
+  twoFit(file) {
+    return !this.oneSided(file) && (this.paneW ?? 800) >= SPLIT_MIN;
+  }
+
   setSplit(on) {
     this.split = on;
     save("split", on);
+    this.relayout();
+  }
+
+  // The row of the diff that shows `x` (shownOn) now, or -1.
+  rowOf(x) {
+    return x ? this.rows.findIndex((r) => shownOn(r) === x || r.left === x) : -1;
+  }
+
+  // The rows built again for another width or layout, where you were in them kept: the row in the middle of the view
+  // stays there, and the rows stepped to are found again (long lines wrap elsewhere, a pair becomes two rows). A pair is
+  // the line on the half that place is on (`halves`), so what was read on one side is not lost to the other. `was`: how
+  // tall the view was, when that changed too.
+  relayout(was = this.paneH) {
+    const half = this.halves, keep = (k, x) => { half[k] = { "-": "l", "+": "r" }[x.kind] ?? half[k]; };
+    const old = this.rows, places = ["diffAt", "markAt", "jumped"].map((k) => [k, shownOn(old[this[k]], half[k])]), on = this.rowWritten(was);
+    if (on >= 0) half.view = this.compose.side === "LEFT" ? "l" : "r";
+    let mid = on >= 0 ? on : this.rowRead(was).i;
     this.rebuild();
+    for (const [k, x] of places) { const at = this.rowOf(x); if (at >= 0) { this[k] = at; keep(k, x); } }
+    // A row made anew each time (a heading, the box you write in) can't be found again: the one above it can.
+    while (mid > 0 && this.rowOf(shownOn(old[mid], half.view)) < 0) mid--;
+    if (mid > 0) { const x = shownOn(old[mid], half.view); keep("view", x); this.scrollDiff(this.rowOf(x)); }
+  }
+
+  // The row the comment box is open on (the line, or the last comment of the thread answered) if it was in sight when the
+  // view was `was` tall, or -1.
+  rowWritten(was) {
+    const c = this.compose;
+    if (!c) return -1;
+    const y = cameFrom(this.diffList());
+    const on = (r) => (c.reply ? r.root === c.reply : c.line != null && [r, r.left, r.right].some((x) => x?.line === c.line && x.side === c.side));
+    return this.rows.findLastIndex((r, i) => on(r) && this.tops[i + 1] > y && this.tops[i] < y + was);
+  }
+
+  // The diff's list, for placeIn() and those with it. (The first row is gone to at the top: its place is the file's start.)
+  diffList() {
+    const { y } = this.diffScroll.offset(), h = this.diffScroll.viewport_size().height, to = this.midOf(this.rowOf(this.wentTo));
+    return { of: this, y, h, end: this.tops[this.tops.length - 1], to, near: 1, there: Boolean(this.going) && inSight(y, h, to) };
+  }
+  midOf(i) { return i > 0 ? this.tops[i] + this.sizes[i] / 2 : 0; }
+
+  // What was read with the view `was` tall: the place `p` (px down the diff), and the row `i` it is in, or the one next to that
+  // where its middle is nearer (in a card so tall that `p` would leave the view with the card's own middle in the view's).
+  rowRead(was) {
+    const list = this.diffList(), p = placeIn(list, cameFrom(list), was), off = (i) => Math.abs(centered(this.midOf(i), was, list.end) - centered(p, was, list.end));
+    const at = this.rowAt(Math.min(p, list.end - 1) - list.y)?.i ?? 0, card = this.sizes[at] > ROW_H && off(at) < Math.min(was, list.h) / 4;
+    return { p, i: card ? at : [at, at - 1, at + 1].reduce((a, b) => (off(b) < off(a) ? b : a)) };
+  }
+
+  // The view shorter or taller (`was`: its height before), as wide as it was: a pane opened or closed under the diff. The row
+  // read goes back to its middle, as far as the file's ends let it. While you write, the row written on stays in sight instead,
+  // and the box opening or closing (`boxed`) moves nothing else. True when it scrolled.
+  keepPlace(was, boxed) {
+    const y = this.diffScroll.offset().y, h = this.diffScroll.viewport_size().height, on = this.rowWritten(was), end = this.tops[this.tops.length - 1];
+    if (on >= 0) {
+      if (this.tops[on] + ROW_H <= y + h) return false;
+      this.diffScroll.scroll_to_item(on);
+      return true;
+    }
+    if (boxed) return false;
+    const { p, i } = this.rowRead(was), to = centered(this.midOf(i), h, end), off = (at) => Math.abs(at - centered(p, h, end));
+    this.wentTo = shownOn(this.rows[i], this.halves.view);
+    this.seen = y;
+    // (A tall card's middle can be further from what was read than the view is as it stands.)
+    if (Math.abs(to - y) < 1 || off(to) > Math.max(off(y) - 1, ROW_H / 2)) return false;
+    this.scrollDiff(i);
+    return true;
   }
 
   // Marks a file read, or unmarks it. Marking the shown file moves on to the next unread one.
@@ -1772,14 +1925,18 @@ export default class PrReview extends View {
     this.file = file?.path ?? null;
     // The places kept among the rows (the marked name's, the comment jumped to) are those of one file.
     const rowsOf = `${this.picked?.url}|${this.file}`;
-    if (rowsOf !== this.rowsOf) { this.rowsOf = rowsOf; this.markAt = -1; this.jumped = null; }
+    if (rowsOf !== this.rowsOf) { this.rowsOf = rowsOf; this.markAt = -1; this.jumped = null; this.halves = {}; }
     this.colorFile(file);
     const threads = (this.detail?.threads ?? []).filter((c) => !c.outdated && c.line != null && c.path === file?.path);
     const drafts = this.draftsOf();
     const placed = new Set(drafts.filter((d) => !d.reply && this.anchored(d)));
     // The comment box is as wide as the diff pane lets it be (not as wide as the longest code line).
-    const boxW = this.commentWidth();
-    const comment = (row, body) => { const lines = formatComment(body, boxW - 20 - (row.draft?.reply ? 24 : 0)); push({ ...row, lines }, 34 + lines.length * COMMENT_LINE); };
+    const boxW = this.commentWidth(), narrow = boxW < CHIPS_BESIDE;
+    const comment = (row, body) => {
+      const lines = formatComment(body, boxW - 20 - (row.draft?.reply ? 24 : 0)), under = narrow && this.hasChips(row);
+      push({ ...row, lines, under }, 34 + (under ? CARD_HEAD : 0) + lines.length * COMMENT_LINE);
+    };
+    const folded = (row) => push({ ...row, under: narrow }, ROW_H + 8 + (narrow ? CARD_HEAD : 0));
     // GitHub's comments, thread by thread, each thread followed by your unsent replies to it. `old`:
     // threads not under their line, which say where they belong (whereOld): on a line the diff no longer
     // has (true), on one it leaves out ("away"), or on the whole file ("whole").
@@ -1789,7 +1946,7 @@ export default class PrReview extends View {
         // A resolved thread is one folded row, unless opened or answered in a draft.
         if (list[0].resolved) {
           const open = this.openResolved.has(root) || drafts.some((d) => d.reply === root);
-          push({ kind: "resolved", root, list, open, old }, ROW_H + 8);
+          folded({ kind: "resolved", root, list, open, old });
           if (!open) continue;
         }
         for (const c of list) comment({ kind: "thread", comment: c, root, old }, c.body);
@@ -1808,7 +1965,7 @@ export default class PrReview extends View {
       if (row.side !== "RIGHT") return;
       for (const f of findings.filter((x) => x.path === row.path && x.line === row.line)) {
         const how = done[f.id] ?? (f.severity === "nit" ? "nit" : null);
-        if (how && !this.openFindings.has(f.id)) { push({ kind: "finding-folded", finding: f, how }, ROW_H + 8); continue; }
+        if (how && !this.openFindings.has(f.id)) { folded({ kind: "finding-folded", finding: f, how }); continue; }
         const text = [`**${f.title}**`, ...f.points.map((p) => `- ${p}`), ...(f.sources.length ? [`> ${L("根拠", "Grounds")}: ${f.sources.join(" · ")}`] : [])].join("\n");
         comment({ kind: "finding", finding: f, how }, text);
       }
@@ -1818,8 +1975,8 @@ export default class PrReview extends View {
     // Comments on the file as a whole come before its lines.
     threadsOf((this.detail?.threads ?? []).filter((c) => c.whole && c.path === file?.path), "whole");
     let widest = 0;
-    // A file changed on one side only (lines only added, or only removed) shows in one column whatever the setting.
-    const split = this.split && !this.oneSided(file);
+    // What can't stand side by side shows in one column whatever the setting.
+    const split = this.split && this.twoFit(file);
     if (file && !split) {
       for (const row of file.rows) { if (row.hidden) continue; push(row); commentsOn(row); widest = Math.max(widest, textWidth(row.text)); }
     } else if (file) {
@@ -1830,8 +1987,7 @@ export default class PrReview extends View {
       // for the rows drawn or pointed at (`l` and `r` below); how many lines a row takes, for all of them.
       const pieces = (row) => {
         if (!row) return [[]];
-        let at = 0;
-        return wrapCode(row.text, halfText).map((p) => { const n = [...p].length, segs = sliceSegs(row.segs ?? [{ text: row.text, kind: null }], at, at + n); at += n; return segs; });
+        return wrapSegs(row.text, row.segs ?? [{ text: row.text, kind: null }], halfText);
       };
       const linesOf = (row) => (row ? wrapCode(row.text, halfText).length : 1);
       const pushPair = (left, right) => {
@@ -1898,7 +2054,8 @@ export default class PrReview extends View {
   }
 
   commentWidth() {
-    return Math.max(260, Math.min(900, (this.paneW ?? 800) - 58 - 24));
+    // At its narrowest it still holds the three chips of a finding.
+    return Math.max(180, Math.min(900, (this.paneW ?? 800) - 58 - 24));
   }
 
   // A draft still has its place: the line it is on is in the diff, or (a reply) the comment it answers is still there.
@@ -1937,7 +2094,19 @@ export default class PrReview extends View {
 
   // Brings a row of the diff into view.
   scrollDiff(i) {
+    goesTo(this, shownOn(this.rows[i], this.halves.view));
     this.diffScroll.scroll_to_item(i, i === 0 ? "top" : "center");
+  }
+
+  // Goes to row `i` of the diff and keeps it as `place` ("diffAt" or "markAt"). Of a side-by-side row it is on the half
+  // being read, or on the other when that one's line does not fit.
+  land(place, i, fits = Boolean) {
+    const r = this.rows[i];
+    let half = this.halves.view;
+    if (r?.kind === "pair" && !fits(half === "l" ? r.left : r.right)) half = half === "l" ? "r" : "l";
+    this[place] = i;
+    this.halves[place] = this.halves.view = half;
+    this.scrollDiff(i);
   }
 
   // The row of the diff `py` down its pane, and how far down that row: the list's rows take no
@@ -1957,21 +2126,20 @@ export default class PrReview extends View {
   // yours, Delete (at the right) deletes it and Edit (left of it) opens it for rewriting. True when it did.
   chipPressed(i, cx) {
     const row = this.rows[i];
-    if (row?.kind !== "draft" && row?.kind !== "finding" && !this.deletable(row)) return false;
-    if (row.kind === "thread") {
-      const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY;
-      if (x == null || y == null || y < 9 || y > 27) return false;
-      if (x >= right - CHIP_W && x <= right) { this.deletePressed(row.comment, cx); return true; }
-      if (x >= right - 2 * CHIP_W - CHIP_GAP && x <= right - CHIP_W - CHIP_GAP) { this.startEdit(row.comment); return true; }
-      return false;
-    }
+    if (!this.hasChips(row)) return false;
     // The chip ends at the card's right edge, inside its padding (8) and border (1); the card starts
     // 58 in and is commentWidth() wide, a reply's indent taken off its width. It sits on the heading,
-    // under the row's padding (4), the border and the card's padding (4).
-    const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY;
-    if (x == null || y == null || y < 9 || y > 27) return false;
+    // under the row's padding (4), the border and the card's padding (4); on a narrow card, on the line under that (`under`).
+    const right = 58 + this.commentWidth() - 9, x = this.pressX, y = this.pressY, top = 9 + (row.under ? CARD_HEAD : 0);
+    if (x == null || y == null || y < top || y > top + CARD_HEAD) return false;
     // The k-th chip from the right (0 the rightmost), or -1.
     const k = [0, 1, 2].find((n) => x >= right - (n + 1) * CHIP_W - n * CHIP_GAP && x <= right - n * (CHIP_W + CHIP_GAP)) ?? -1;
+    if (row.kind === "thread") {
+      if (k === 0) this.deletePressed(row.comment, cx);
+      else if (k === 1) this.startEdit(row.comment);
+      else return false;
+      return true;
+    }
     if (row.kind !== "finding") { if (k !== 0) return false; this.copyDrafts([row.draft], cx); return true; }
     const open = row.how == null || row.how === "nit";
     const chip = ["copy", ...(open ? ["dismiss"] : []), "draft"][k];
@@ -1980,6 +2148,11 @@ export default class PrReview extends View {
     else if (chip === "draft") this.startFinding(row.finding);
     else return false;
     return true;
+  }
+
+  // A card with chips on it: a draft, a finding, or a comment you can rewrite and delete.
+  hasChips(row) {
+    return row?.kind === "draft" || row?.kind === "finding" || this.deletable(row);
   }
 
   // A comment GitHub has that you wrote, which you can delete.
@@ -2100,8 +2273,8 @@ export default class PrReview extends View {
   goFind(k, cx) {
     this.findAt = k;
     const row = this.findHits[k];
-    if (this.view === "code") { this.codeAt = row; this.scrollCode(row, "center", cx); this.ensureBlame(cx); }
-    else { this.diffAt = row; this.scrollDiff(row); }
+    if (this.view === "code") { this.codeAt = row; this.scrollCode(row, "center"); this.ensureBlame(cx); }
+    else { const q = this.findQuery(); this.land("diffAt", row, (r) => r?.text.toLowerCase().includes(q)); }
   }
 
   // In the code view `col` is the column the bar is over: its buttons and Esc act on that column
@@ -2139,7 +2312,7 @@ export default class PrReview extends View {
   selKey() {
     if (this.view === "code") return `code|${this.code?.path ?? ""}`;
     const f = this.current();
-    return `diff|${f?.path ?? ""}|${Boolean(f && this.split && !this.oneSided(f))}`;
+    return `diff|${f?.path ?? ""}|${Boolean(f && this.split && this.twoFit(f))}`;
   }
 
   // The text of row `i` on a side ("code", "one", "l" or "r"), or null when that row has no line there.
@@ -2666,7 +2839,7 @@ export default class PrReview extends View {
             .child(div().flex_none().child(ago(pr.updatedAt)))));
     };
     const tabs = this.tabs();
-    return v_flex().w(this.widths.list).flex_none().h_full().min_h(0).bg(t.chrome)
+    return v_flex().w(this.widthOf("list")).flex_none().h_full().min_h(0).bg(t.chrome)
       .child(h_flex().id("list-tabs").h(36).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).overflow_x_scrollbar()
         .children(tabs.map((x) => pill(`tab-${x.id}`, `${x.label()} ${(this.lists[x.id] ?? []).filter((pr) => this.showBots || !pr.bot).length}`, this.tab === x.id, (_e, cx) => { this.setTab(x.id); cx.notify(); }, x.query))))
       .child(h_flex().flex_none().px(8).py(6).gap(6).items_center().border_b(1).border_color(t.border)
@@ -2858,7 +3031,7 @@ export default class PrReview extends View {
     return out;
   }
 
-  filesPane(t) {
+  filesPane(t, over) {
     const read = this.files.filter((f) => this.isViewed(f)).length;
     const drafted = new Set(this.draftsOf().map((d) => d.path));
     // How many comments GitHub has on each file's lines: the diff shows one file, so the list says where the talk is.
@@ -2917,7 +3090,8 @@ export default class PrReview extends View {
     const generated = this.files.filter((f) => f.generated);
     // A group's heading: what follows is tests, or what a tool wrote.
     const heading = (label, tip) => div().flex_none().px(6).pt(10).pb(2).text_size(11).font_medium().text_color(t.muted).tooltip(tip).child(label);
-    return v_flex().w(this.widths.files).flex_none().min_h(0)
+    // Over the diff: a third of the height at most, and less, to its heading and a line, before the diff is short of its own (`center`).
+    return v_flex().flex_none().min_h(0).when(!over, (el) => el.w(this.widths.files)).when(over, (el) => el.max_h("30%").min_h(this.filesMin ?? FILES_MIN).flex_shrink(1000).border_b(1).border_color(t.border))
       .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().text_size(11).text_color(t.muted).border_b(1).border_color(t.border)
         .child(div().tooltip(L("GitHub の Viewed の印", "GitHub's Viewed marks")).child(`${L("確認済み", "Viewed")} ${read} / ${this.files.length}`)))
       .child(v_flex().id("files-scroll").flex_1().min_h(0).p(4).overflow_y_scrollbar()
@@ -2983,25 +3157,16 @@ export default class PrReview extends View {
     }
     if (kind === "resolved") {
       const users = [...new Set(row.list.map((c) => `@${c.user}`))].join(", ");
-      return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58).py(4)
-        .child(h_flex().w(this.commentWidth()).flex_none().h_full().px(8).gap(6).items_center().rounded(8).border(1).border_color(t.border).bg(t.surface)
-          .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(11).text_color(t.muted)
-          .child(ico(row.open ? "chevron-down" : "chevron-right", 12, t.muted))
-          .child(ico("check", 12, t.ansi2))
-          .child(div().flex_none().font_bold().child(L("解決済み", "Resolved")))
-          .children(this.avatarsIn(row.list).map((p) => avatar(p, 14)))
-          .child(div().flex_1().min_w(0).truncate().child(`${whereOld(row.old, row.list[0].line)}${users} · ${L(`${row.list.length} 件`, `${row.list.length} comment${row.list.length === 1 ? "" : "s"}`)}`))
-          .child(div().flex_none().text_color(t.dim).child(row.open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"))));
+      return this.foldedBox(row, i, t, [ico(row.open ? "chevron-down" : "chevron-right", 12, t.muted), ico("check", 12, t.ansi2),
+        div().flex_none().font_bold().child(L("解決済み", "Resolved")), ...this.avatarsIn(row.list).map((p) => avatar(p, 14))],
+        `${whereOld(row.old, row.list[0].line)}${users} · ${L(`${row.list.length} 件`, `${row.list.length} comment${row.list.length === 1 ? "" : "s"}`)}`,
+        row.open ? L("クリックで閉じる", "click to fold") : L("クリックで開く", "click to open"));
     }
     if (kind === "finding-folded") {
       const f = row.finding;
-      return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58).py(4)
-        .child(h_flex().w(this.commentWidth()).flex_none().h_full().px(8).gap(6).items_center().rounded(8).border(1).border_color(t.border).bg(t.surface)
-          .text_size(11).text_color(t.muted)
-          .child(ico("chevron-right", 12, t.muted))
-          .child(div().flex_none().font_bold().child(row.how === "drafted" ? L("下書きにした", "Drafted") : row.how === "nit" ? `${L("下調べ", "Research")} · ${findingLabel(f, this.research?.mine)}` : L("対応不要にした", "Dismissed")))
-          .child(div().flex_1().min_w(0).truncate().child(f.title))
-          .child(div().flex_none().text_color(t.dim).child(L("クリックで開く", "click to open"))));
+      return this.foldedBox(row, i, t, [ico("chevron-right", 12, t.muted),
+        div().flex_none().font_bold().child(row.how === "drafted" ? L("下書きにした", "Drafted") : row.how === "nit" ? `${L("下調べ", "Research")} · ${findingLabel(f, this.research?.mine)}` : L("対応不要にした", "Dismissed"))],
+        f.title, L("クリックで開く", "click to open"));
     }
     if (kind === "thread" || kind === "draft" || kind === "finding") {
       // A copy chip on a finding's or a draft's card. The list's rows take no handlers: a press on it is
@@ -3030,7 +3195,9 @@ export default class PrReview extends View {
         .child(div().id(`comment-delete-${i}`).flex_none().w(CHIP_W).h(16).flex().items_center().justify_center().rounded(R.sm).text_size(11).font_medium()
           .bg(armed ? t.ansi1 : "#00000000").text_color(armed ? t.background : t.ansi1).cursor_pointer().hover((s) => s.bg(armed ? t.ansi1 : t.ansi1 + "26"))
           .child(busy ? L("削除中", "Deleting") : armed ? L("もう一度", "Again") : L("削除", "Delete"))) : null;
-      return this.commentBox(row, i, t, { who: armed ? L("もう一度押すと GitHub からこのコメントを削除します（元に戻せません）", "Press again to delete this comment from GitHub (can't be undone)") : who, photo: this.avatarsIn([row.comment])[0],
+      // (The whole of what a second press does takes a card 580 wide.)
+      const again = this.commentWidth() < 580 ? L("削除すると戻せません", "Deletes it for good") : L("もう一度押すと GitHub からこのコメントを削除します（元に戻せません）", "Press again to delete this comment from GitHub (can't be undone)");
+      return this.commentBox(row, i, t, { who: armed ? again : who, photo: this.avatarsIn([row.comment])[0],
         color: t.input, title: armed ? t.ansi1 : t.muted, bg: t.raised, indent, action: remove });
     }
     return h_flex().w_full().h(ROW_H).flex_none().gap(12).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
@@ -3046,10 +3213,11 @@ export default class PrReview extends View {
   commentBox(row, i, t, { who, photo = null, color, title, bg, indent, action = null }) {
     return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58 + indent).py(4)
       .child(v_flex().w(this.commentWidth() - indent).flex_none().h_full().px(8).py(4).rounded(8).border(1).border_color(color).bg(bg).overflow_hidden()
-        .child(h_flex().h(18).flex_none().gap(6).items_center()
+        .child(h_flex().h(CARD_HEAD).flex_none().gap(6).items_center()
           .when(Boolean(photo), (el) => el.child(avatar(photo, 16)))
           .child(div().flex_1().min_w(0).text_size(11).font_bold().text_color(title).truncate().child(who))
-          .when(Boolean(action), (el) => el.child(action)))
+          .when(Boolean(action) && !row.under, (el) => el.child(action)))
+        .when(Boolean(action) && row.under, (el) => el.child(h_flex().h(CARD_HEAD).flex_none().items_center().justify_end().child(action)))
         .children(row.lines.map((line) => div().flex().flex_row().flex_none().h(COMMENT_LINE).whitespace_nowrap().overflow_hidden()
           .text_color(line.kind === "quote" ? t.muted : t.foreground)
           .when(line.kind === "quote", (el) => el.border_l(2).border_color(t.input).pl(QUOTE_PAD - 2))
@@ -3060,6 +3228,16 @@ export default class PrReview extends View {
             .when(Boolean(sp.code), (el) => el.bg(t.raised).rounded(4).text_color(t.accent))
             .when(Boolean(sp.badge), (el) => { const c = TAGS.find((x) => x.id === sp.badge)?.color ?? t.dim; return el.bg(c + "40").rounded(4).text_color(t.foreground).mr(4); })
             .child(sp.text)) : [div().child(" ")]))));
+  }
+
+  // A thread or a finding folded to one line: what it is (`marks`), what about, and how to open it.
+  foldedBox(row, i, t, marks, text, hint) {
+    return h_flex().w_full().h(this.sizes[i]).flex_none().pl(58).py(4)
+      .child(h_flex().w(this.commentWidth()).flex_none().h_full().px(8).gap_x(6).items_center().rounded(8).border(1).border_color(t.border).bg(t.surface)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).text_size(11).text_color(t.muted)
+        .children(marks)
+        .when(row.under, (el) => el.flex_wrap().child(div().w_full().truncate().child(`${text} · ${hint}`)))
+        .when(!row.under, (el) => el.child(div().flex_1().min_w(0).truncate().child(text)).child(div().flex_none().text_color(t.dim).child(hint))));
   }
 
   // While F12 or Shift+F12 waits for its answer (gopls can take seconds on a large module) or a file
@@ -3113,11 +3291,12 @@ export default class PrReview extends View {
       })
       .when(this.codeBusy, (el) => el.child(this.busyChip(t)))
       .child(this.selChip(t))
-      .when(this.view !== "preview" && this.view !== "tests" && this.oneSided(f), (el) => el.child(div().id("file-split-off").flex_none().px(8).h(22).flex().items_center().text_size(12).text_color(t.dim)
-        .tooltip(L(`${f.added ? "追加されたファイル" : f.deleted ? "削除されたファイル" : f.del === 0 ? "追加だけの変更" : "削除だけの変更"}は片側しかないので、1 列で表示します。`, `${f.added ? "An added file" : f.deleted ? "A deleted file" : f.del === 0 ? "A change with only additions" : "A change with only deletions"} has one side, so it is shown unified.`)).child(L("1 列で表示", "Unified"))))
+      .when(this.view !== "preview" && this.view !== "tests" && !this.twoFit(f), (el) => el.child(div().id("file-split-off").flex_none().px(8).h(22).flex().items_center().text_size(12).text_color(t.dim)
+        .tooltip(!this.oneSided(f) ? L("差分の幅が狭いので、1 列で表示します。横に開いた欄を閉じるか、差分の幅を広げると、左右に並べられます。", "The diff is too narrow for two columns, so it is shown unified. Close or narrow the pane beside it to see the two sides side by side.")
+          : L(`${f.added ? "追加されたファイル" : f.deleted ? "削除されたファイル" : f.del === 0 ? "追加だけの変更" : "削除だけの変更"}は片側しかないので、1 列で表示します。`, `${f.added ? "An added file" : f.deleted ? "A deleted file" : f.del === 0 ? "A change with only additions" : "A change with only deletions"} has one side, so it is shown unified.`)).child(L("1 列で表示", "Unified"))))
       .when(Boolean(previewKind(f)), (el) => el.child(button("file-preview", this.view === "preview" ? L("差分に戻る", "Back to diff") : L("プレビュー", "Preview"), L("Markdown を表示して、表示の上でコメントする", "Show the Markdown and comment on what it shows"), this.view === "preview", (_e, cx) => { togglePreview(this); this.keepUnsent(); cx.notify(); })))
       .when(isGoTest(f.path), (el) => el.child(button("file-tests", this.view === "tests" ? L("差分に戻る", "Back to diff") : L("ケース一覧", "Cases"), L("このテストファイルを、ケースの一覧で見る（変わったケースに印）", "See this test file as a list of its cases (changed ones marked)"), this.view === "tests", (_e, cx) => { this.toggleTests("file"); cx.notify(); })))
-      .when(this.view !== "preview" && this.view !== "tests" && !this.oneSided(f), (el) => el.child(button("file-split", keyed(this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), "split"), withKey(L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), "split"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
+      .when(this.view !== "preview" && this.view !== "tests" && this.twoFit(f), (el) => el.child(button("file-split", keyed(this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), "split"), withKey(L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), "split"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
       .child(h_flex().id("file-viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(withKey(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにして、次のファイルへ（GitHub の Viewed）", "Mark as viewed and go to the next file (GitHub's Viewed)"), "viewed"))
         .on_click((_e, cx) => { this.toggleViewed(f, cx); cx.notify(); })
@@ -3155,12 +3334,13 @@ export default class PrReview extends View {
   // The line between two panes: drag it to resize the pane it belongs to, double-click for the usual width.
   // `dir` is +1 when dragging right widens that pane, -1 when it narrows it.
   grip(t, pane, dir) {
-    return div().id(`grip-${pane}`).w(5).flex_none().self_stretch().flex().justify_center().cursor_col_resize()
+    return div().id(`grip-${pane}`).w(GRIP_W).flex_none().self_stretch().flex().justify_center().cursor_col_resize()
       .tooltip(L("ドラッグで幅を変える（ダブルクリックで元の幅）", "Drag to resize (double-click for the usual width)"))
       .on_mouse_down("left", (e, cx) => {
         cx.stop_propagation();
-        if (e.click_count >= 2) { this.widths[pane] = PANES[pane].start; save("widths", this.widths); this.drag = null; }
-        else this.drag = { pane, dir, x: e.position.x, width: this.widths[pane] };
+        // (The files and the side pane would leave their place where the usual width doesn't fit; the list is drawn as it fits.)
+        if (e.click_count >= 2) { this.widths[pane] = pane === "list" ? PANES.list.start : Math.min(PANES[pane].start, this.widest(pane)); save("widths", this.widths); this.drag = null; }
+        else this.drag = { pane, dir, x: e.position.x, width: this.widthOf(pane) };
         cx.notify();
       })
       .child(div().w(this.drag?.pane === pane ? 2 : 1).h_full().bg(this.drag?.pane === pane ? t.accent : t.border));
@@ -3216,6 +3396,8 @@ export default class PrReview extends View {
       const at = left ? x : x - half - 1;
       if (!side) return;
       if (at < PLUS_W) { if (side.line != null) this.plusPressed(side); return; }
+      const on = left ? "l" : "r";
+      this.halves = { diffAt: on, markAt: on, view: on };
       // The list says which row, not where in it: a wrapped line is tried piece by piece at that x.
       let before = 0;
       for (const piece of left ? row.l : row.r) {
@@ -3338,22 +3520,23 @@ export default class PrReview extends View {
   }
 
   // The hover's card in `area` (`col` for a code column), `W` × `H` px: under the name, or over it in the
-  // lower part. The declaration in the code's colors, then its doc comment and where it is (a press
-  // opens it), or its page on pkg.go.dev. Null when there is none to show here.
+  // lower part and where there is no room under it. The declaration in the code's colors, its long lines wrapped, then its
+  // doc comment and where it is (a press opens it), or its page on pkg.go.dev. Null when there is none to show here.
   hoverPop(t, area, col, W, H) {
     const h = this.hover;
     if (!h || h.area !== area || h.col !== col || h.state === "wait" || h.state === "none" || !W || !H) return null;
     if (h.file !== (area === "code" ? col.code?.path : this.current()?.path)) return null;
-    const d = h.data, w = Math.max(240, Math.min(HOVER_W, W - 16));
-    const below = h.y < H * 0.55;
+    const d = h.data, w = Math.min(HOVER_W, W - 16);
+    const under = H - h.y - 28, below = h.y < H * 0.55 && under >= 80;
     const x = Math.max(8, Math.min(h.x - 24, W - w - 8));
-    const room = Math.max(80, below ? H - h.y - 28 : h.y - 14);
+    const room = Math.max(80, below ? under : h.y - 14);
     const color = segColors(t);
     let state = null;
-    const code = (d?.code ?? "").split("\n").filter((_l, k, all) => d?.code && (k < all.length - 1 || all[k].trim())).map((l) => {
+    const code = (d?.code ?? "").split("\n").filter((_l, k, all) => d?.code && (k < all.length - 1 || all[k].trim())).flatMap((l) => {
       const r = highlightLine(l, d.lang, state);
       state = r.state;
-      return h_flex().h(17).flex_none().whitespace_nowrap().children(r.segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).child(sg.text)));
+      // (22: the card's edges and the space inside them.)
+      return wrapSegs(l, r.segs, w - 22).map((segs) => h_flex().h(17).flex_none().whitespace_nowrap().children(segs.map((sg) => div().flex_none().when(Boolean(sg.kind), (e) => e.text_color(color[sg.kind])).child(sg.text))));
     });
     const foot = d?.path ? [`${d.path}:${d.line}`, L(`クリックでコードを開く（${keyOf("back") ?? "⌃-"} で戻る）`, `Click to open the code (${keyOf("back") ?? "⌃-"} comes back)`), (cx) => this.inCol(col ?? this.cols[this.colAt], () => { this.back.push(this.place()); this.forward = []; this.openCode(d.path, cx, { line: d.line, name: h.name }); })]
       : d?.link ? [d.link.replace(/^https:\/\//, "").replace(/@[^/#]+/, ""), L("pkg.go.dev で開く", "Open on pkg.go.dev"), () => exec("open", [d.link])] : null;
@@ -3372,24 +3555,28 @@ export default class PrReview extends View {
         .when(Boolean(d?.error), (e) => e.child(div().text_size(12).text_color(t.dim).child(d.error)))
         .when(code.length > 0, (e) => e.child(v_flex().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(12).text_color(t.foreground).children(code)))
         .when(Boolean(d?.doc), (e) => e.child(div().flex_none().text_size(12).text_color(t.muted).child(TextView.markdown(`hover-doc-${area}`, d.doc).on_link_click((url) => exec("open", [url]))))))
+      // Where it doesn't fit, its end shows: the file and the line.
       .when(Boolean(foot), (e) => e.child(div().id(`hover-${area}-foot`).flex_none().px(10).py(5).border_t(1).border_color(t.border).text_size(11).text_color(t.accent)
-        .truncate().cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(foot[1])
+        .overflow_hidden().whitespace_nowrap().text_ellipsis_start().cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(foot[1])
         .on_click((_e, cx) => { cx.stop_propagation(); const go = foot[2]; this.hideHover(cx); go(cx); cx.notify(); }).child(foot[0])));
   }
 
-  // The box a line comment is written in: at the foot of the diff, so the diff stays in view.
-  composer(t) {
+  // The box a line comment is written in: at the foot of the diff, so the diff stays in view. Its rows wrap where it is
+  // narrow (a pane open beside the review), and it grows by what they take: the editor keeps a few lines.
+  composer(t, foot = false) {
     const c = this.compose;
+    const several = L("+ をドラッグするか、Shift を押しながら別の行の + を押すと、複数行へのコメントになります。", "Drag a + across lines, or Shift-click another line's +, to comment on several lines.");
     const button = (id, label, strong, onClick) => div().id(id).flex_none().px(12).h(24).flex().items_center().rounded(R.sm).text_size(12)
       .bg(strong ? t.solid : t.surface).text_color(strong ? t.solid_foreground : t.muted).border(1).border_color(t.border).cursor_pointer().hover((s) => s.opacity(0.85)).on_click(onClick).child(label);
     const tagOf = () => LABEL.exec(this.editor.value())?.[1] ?? null;
-    return v_flex().h(186).flex_none().px(12).py(8).gap(6).border_t(1).border_color(t.accent).bg(t.surface)
+    return v_flex().min_h(186).flex_none().px(12).py(8).gap(6).border_t(1).border_color(t.accent).bg(t.surface)
       .when(Boolean(this.composeNote), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(this.composeNote)))
-      .when(!this.composeNote && !c.reply && !c.edit && c.index == null && this.view !== "preview", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(L("+ をドラッグするか、Shift を押しながら別の行の + を押すと、複数行へのコメントになります。", "Drag a + across lines, or Shift-click another line's +, to comment on several lines."))))
-      .child(h_flex().gap(6).items_center().text_size(11)
-        .child(div().flex_none().text_color(t.muted).child(`${c.reply ? L(`${c.to ?? ""} への返信・`, `Reply to ${c.to ?? ""} · `) : c.edit ? L("コメントを編集・", "Editing your comment · ") : ""}${c.path.split("/").pop()}:${c.startLine != null ? `${c.startLine}–${c.line}` : c.line}${c.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}`))
-        .child(div().w(8))
-        .children(TAGS.map((tag) => {
+      .when(!this.composeNote && !c.reply && !c.edit && c.index == null && this.view !== "preview", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim)
+        // Under the panes, a line of it: the rest when hovered, and the height for what is commented on.
+        .when(foot, (e) => e.truncate().tooltip(several)).child(several)))
+      .child(h_flex().gap(6).items_center().flex_wrap().text_size(11)
+        .child(div().min_w(0).mr(14).text_color(t.muted).child(`${c.reply ? L(`${c.to ?? ""} への返信・`, `Reply to ${c.to ?? ""} · `) : c.edit ? L("コメントを編集・", "Editing your comment · ") : ""}${c.path.split("/").pop()}:${c.startLine != null ? `${c.startLine}–${c.line}` : c.line}${c.side === "LEFT" ? L("（削除側）", " (removed side)") : ""}`))
+        .child(h_flex().min_w(0).gap(6).flex_wrap().children(TAGS.map((tag) => {
           const on = tagOf() === tag.id;
           return h_flex().id(`tag-${tag.id}`).flex_none().pl(6).pr(8).h(20).gap(6).items_center().rounded(4)
             .bg(on ? tag.color + "40" : t.background).border(1).border_color(on ? tag.color : t.border)
@@ -3403,25 +3590,27 @@ export default class PrReview extends View {
             })
             .child(div().size(8).flex_none().rounded(4).bg(tag.color))
             .child(tag.id);
-        })))
-      .child(div().id("composer-box").flex_1().min_h(0).rounded(R.sm).border(1).border_color(t.input).bg(t.background).overflow_hidden()
+        }))))
+      .child(div().id("composer-box").flex_1().flex_basis(64).min_h(64).rounded(R.sm).border(1).border_color(t.input).bg(t.background).overflow_hidden()
         .on_mouse_down("left", stop).child(Editor.new(this.editor).size_full()))
-      .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(c.edit
+      .child(h_flex().gap(6).items_center().flex_wrap()
+        .child(div().flex_1().flex_basis(140).min_w(0).truncate().text_size(11).text_color(t.dim).child(c.edit
           ? L("GitHub にあるこのコメントを、書いた文に置き換えます（GitHub に編集履歴が残ります）。", "Replaces this comment on GitHub with what is written here (GitHub keeps the edit history).")
           : c.reply
           ? L("「返信だけ送る」で、この返信をレビューとは別にすぐ送ります。保存すると下書きになり、レビューと一緒に送ります。", "“Send reply now” posts this reply on its own, outside the review. Saving keeps it as a draft sent with the review.")
           : L("この Mac に下書きとして保存します。「レビューを送信」するまで GitHub には出ません。", "Saved as a draft on this Mac. Nothing reaches GitHub until you submit the review.")))
-        .when(c.index != null, (el) => el.child(button("draft-drop", L("削除", "Delete"), false, (_e, cx) => { this.dropDraft(c.index); cx.notify(); })))
-        // What is written now, saved or not.
-        .when(c.index != null, (el) => el.child(button("draft-copy", L("コピー", "Copy"), false, (_e, cx) => { const d = this.draftsOf()[c.index]; if (d) this.copyDrafts([{ ...d, body: this.editor.value() }], cx); })))
-        .when(Boolean(c.finding), (el) => el.child(button("finding-copy", L("下調べをコピー", "Copy the finding"), false, (_e, cx) => { const f = this.research?.findings.find((x) => x.id === c.finding); if (f) this.copyFindings([f], cx); })))
-        .when(Boolean(c.finding), (el) => el.child(button("finding-dismiss", L("対応不要", "Dismiss"), false, (_e, cx) => { this.dismissFinding(c.finding); this.compose = null; this.rebuild(); cx.notify(); })))
-        .child(button("draft-cancel", L("キャンセル", "Cancel"), false, (_e, cx) => { this.compose = null; cx.notify(); }))
-        .when(Boolean(c.reply), (el) => el.child(button("reply-send",
-          this.replying ? L("送信中…", "Sending…") : this.replyArmed === c ? L("もう一度押すと送信", "Press again to send") : L("返信だけ送る", "Send reply now"),
-          this.replyArmed === c, (_e, cx) => this.sendReply(cx))))
-        .child(button("draft-save", c.edit ? (this.editing ? L("保存中…", "Saving…") : L("GitHub に保存（⌘Enter）", "Save on GitHub (⌘Enter)")) : L("保存（⌘Enter）", "Save (⌘Enter)"), true, (_e, cx) => this.saveDraft(cx))));
+        .child(h_flex().min_w(0).ml_auto().gap(6).flex_wrap().justify_end()
+          .when(c.index != null, (el) => el.child(button("draft-drop", L("削除", "Delete"), false, (_e, cx) => { this.dropDraft(c.index); cx.notify(); })))
+          // What is written now, saved or not.
+          .when(c.index != null, (el) => el.child(button("draft-copy", L("コピー", "Copy"), false, (_e, cx) => { const d = this.draftsOf()[c.index]; if (d) this.copyDrafts([{ ...d, body: this.editor.value() }], cx); })))
+          .when(Boolean(c.finding), (el) => el.child(button("finding-copy", L("下調べをコピー", "Copy the finding"), false, (_e, cx) => { const f = this.research?.findings.find((x) => x.id === c.finding); if (f) this.copyFindings([f], cx); })))
+          .when(Boolean(c.finding), (el) => el.child(button("finding-dismiss", L("対応不要", "Dismiss"), false, (_e, cx) => { this.dismissFinding(c.finding); this.compose = null; this.rebuild(); cx.notify(); })))
+          .child(button("draft-cancel", L("キャンセル", "Cancel"), false, (_e, cx) => { this.compose = null; cx.notify(); }))
+          // (As wide before its first press as after it: Cancel is never where the second one sends.)
+          .when(Boolean(c.reply), (el) => el.child(button("reply-send",
+            this.replying ? L("送信中…", "Sending…") : this.replyArmed === c ? L("もう一度押すと送信", "Press again to send") : L("返信だけ送る", "Send reply now"),
+            this.replyArmed === c, (_e, cx) => this.sendReply(cx)).w(136).justify_center()))
+          .child(button("draft-save", c.edit ? (this.editing ? L("保存中…", "Saving…") : L("GitHub に保存（⌘Enter）", "Save on GitHub (⌘Enter)")) : L("保存（⌘Enter）", "Save (⌘Enter)"), true, (_e, cx) => this.saveDraft(cx)))));
   }
 
   // The description in parts (bodyParts) with its uploaded pictures (`pics`: `{ url, parts, files }`, files
@@ -3524,11 +3713,12 @@ export default class PrReview extends View {
     const pr = this.picked;
     const drafts = this.draftsOf();
     const lost = drafts.filter((d) => !this.anchored(d)).length;
-    const button = (id, label, event, color) => div().id(id).flex_1().h(30).flex().items_center().justify_center().rounded(R.sm).text_size(12)
+    // Pressed once, a button says (`again`) what the second press does, in the half it has: the other one's place never becomes its own.
+    const button = (id, label, event, color, again) => div().id(id).flex_1().min_w(0).h(30).flex().items_center().justify_center().rounded(R.sm).text_size(12)
       .bg(this.confirm === event ? color : t.surface).text_color(this.confirm === event ? t.background : t.foreground).border(1).border_color(color)
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => this.send(event, cx))
-      .child(this.sending && this.confirm === event ? L("送信中…", "Sending…") : this.confirm === event ? L("もう一度押すと GitHub に送ります", "Press again to send to GitHub") : label);
-    return v_flex().flex_1().min_h(0).p(12).gap(8).text_size(12)
+      .child(this.sending && this.confirm === event ? L("送信中…", "Sending…") : this.confirm === event ? again : label);
+    return v_flex().id("send-scroll").flex_1().min_h(0).p(12).gap(8).overflow_y_scroll().text_size(12)
       .child(div().flex_none().text_color(t.muted).child(L(`${pr.repoName} #${pr.number} に、行コメント ${drafts.filter((d) => !d.reply).length} 件と返信 ${drafts.filter((d) => d.reply).length} 件を、1 回のレビューとして送ります。`, `Sends ${drafts.filter((d) => !d.reply).length} line comments and ${drafts.filter((d) => d.reply).length} replies to ${pr.repoName} #${pr.number} as one review.`)))
       .when(lost > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(L(`行に貼り直せなかったコメントが ${lost} 件あります。本文の末尾にまとめて載せます。`, `${lost} comment(s) no longer fit a line; they go at the end of the summary.`))))
       .when(drafts.length > 0, (el) => el.child(h_flex().flex_none().items_center()
@@ -3536,7 +3726,7 @@ export default class PrReview extends View {
         .child(div().id("drafts-copy").flex_none().px(8).h(20).flex().items_center().rounded(4).border(1).border_color(t.border).text_size(11).text_color(t.muted)
           .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("下書きを全部、ファイルと行つきでコピー", "Copy every draft, with its file and line"))
           .on_click((_e, cx) => this.copyDrafts(drafts, cx)).child(L("全部コピー", "Copy all")))))
-      .child(v_flex().id("send-drafts").flex_none().max_h(180).gap(4).overflow_y_scrollbar()
+      .when(drafts.length > 0, (el) => el.child(v_flex().id("send-drafts").min_h(53).max_h(180).gap(4).overflow_y_scrollbar()
         .children(drafts.map((d, i) => h_flex().id(`sd-${i}`).flex_none().gap(6).px(8).py(6).rounded(8).bg(t.surface).border(1).border_color(t.border)
           .child(v_flex().flex_1().min_w(0).gap(2)
             .child(div().text_size(11).text_color(this.anchored(d) ? t.dim : t.blocked).truncate().child(`${d.path.split("/").pop()}${d.line != null ? `:${d.line}` : ""}${d.reply ? L(`・${d.to ?? ""} への返信`, ` · reply to ${d.to ?? ""}`) : ""}`))
@@ -3544,20 +3734,63 @@ export default class PrReview extends View {
           .child(div().id(`sdc-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを、ファイルと行つきでコピー", "Copy this draft, with its file and line")).on_click((_e, cx) => this.copyDrafts([d], cx)).child(ico("copy", 12, t.dim)))
           .child(div().id(`sdx-${i}`).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを消す", "Delete this draft")).on_click((_e, cx) => { this.dropDraft(i); cx.notify(); }).child(ico("x", 12, t.dim))))))
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(L("この下書きを消す", "Delete this draft")).on_click((_e, cx) => { this.dropDraft(i); cx.notify(); }).child(ico("x", 12, t.dim)))))))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(L("レビューの本文（Approve だけなら空でもかまいません）", "Summary (may be empty to only approve)")))
       .child(div().id("review-body").flex_1().min_h(80).rounded(R.sm).border(1).border_color(t.input).bg(t.background).overflow_hidden()
         .on_mouse_down("left", stop).child(Editor.new(this.reviewBody).size_full()))
       .when(Boolean(this.sendError), (el) => el.child(div().flex_none().px(8).py(6).rounded(8).bg(t.blocked + "1f").text_color(t.foreground).child(this.sendError)))
       .child(h_flex().flex_none().gap(8)
-        .child(button("send-comment", L("コメントとして送る", "Comment"), "COMMENT", t.accent))
-        .child(button("send-approve", "Approve", "APPROVE", t.ansi2)))
+        .child(button("send-comment", L("コメントとして送る", "Comment"), "COMMENT", t.accent, L("もう一度押すと送信", "Again to comment")))
+        .child(button("send-approve", "Approve", "APPROVE", t.ansi2, L("もう一度押すと承認", "Again to approve"))))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(L("送ったレビューは相手に通知され、取り消せません。", "A submitted review notifies people and can't be taken back.")));
   }
 
+  // The widest `pane` can be: the files beside the diff and the side pane beside both, the diff keeping DIFF_MIN; the list
+  // beside them all, which keep the least a side pane needs (it can go under the diff).
+  widest(pane) {
+    const room = Math.floor((this.panesW ?? Infinity) - GRIP_W - DIFF_MIN);
+    const most = { files: room, side: room - (this.files.length > 0 ? this.widths.files + GRIP_W : 0), list: Math.floor((this.rootW ?? Infinity) - GRIP_W - PANES.side.min) };
+    return Math.min(PANES[pane].max, most[pane]);
+  }
+
+  // The width `pane` is drawn at: the one it was given, as far as there is room. (The width given stays as it is, for when there is.)
+  widthOf(pane) { return Math.max(PANES[pane].min, Math.min(this.widths[pane], this.widest(pane))); }
+
+  // Whether the files go over the diff, and the side pane under it, not beside it: another pane open next to the review
+  // (a thread, an agent) can leave the diff no room there, and cut the side pane off at the right.
+  filesOver() { return this.files.length > 0 && this.widths.files > this.widest("files"); }
+  sideUnder() { return Boolean(this.side) && this.widths.side > this.widest("side"); }
+
+  // The side pane: the pull request's details, merging it, or sending the review.
+  sidePane(t, under) {
+    return v_flex().min_h(0).bg(t.chrome)
+      .when(!under, (el) => el.w(this.widths.side).flex_none()).when(under, (el) => el.flex_1().border_t(1).border_color(t.border))
+      .child(h_flex().h(28).flex_none().px(12).items_center().text_size(11).font_medium().text_color(t.dim).border_b(1).border_color(t.border)
+        .child(div().flex_1().child(this.side === "info" ? L("PR の情報", "Details") : this.side === "merge" ? L("マージ", "Merge") : L("レビューを送信", "Submit review")))
+        .child(div().id("side-close").w(18).h(18).flex().items_center().justify_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { this.side = null; this.confirm = null; cx.notify(); }).child(ico("x", 12, t.dim))))
+      .child(this.side === "info" ? this.info(t) : this.side === "merge" ? mergePane(this, t) : this.sendPane(t));
+  }
+
   center(t) {
-    const pr = this.picked;
+    const pr = this.picked, over = this.filesOver(), under = this.sideUnder();
+    // The comment box (the diff's and the preview's). Where the panes stand one over another it goes under them, over the
+    // side pane, as wide as the screen's middle; while it is there they take most of the height that is left.
+    const box = Boolean(this.compose) && this.view !== "code" && this.view !== "tests", foot = box && (over || under);
+    // The panes' part of the height, to one for the side pane under them. With the files over the diff they are two of the
+    // three that stand there; sending still gets its half, for its buttons to be in sight. Under a comment
+    // being written there may not be 400 for the two: then the side pane shrinks first, to its heading. (Not one opened
+    // since the comment was begun: it shows what it was opened for.)
+    const part = foot ? 3 : over && this.side === "info" ? 2 : 1;
+    if (this.side !== this.sideWas) { this.sideWas = this.side; this.sideOn = this.compose; }
+    const yields = foot && this.sideOn !== this.compose;
+    // Merging one pull request has what its few lines take, about half at most.
+    const few = under && !foot && this.side === "merge" && !this.mergeError && (this.mergeOf?.facts?.set.length ?? 1) < 2;
+    const zoomed = zoomOver(this) === "panes";
+    // Under the files, what is shown starts from its bars and some five lines, and the files have what that leaves them.
+    const shown = (el) => el.when(over, (e) => e.flex_basis(240));
     if (!pr) return v_flex().flex_1().min_w(0).h_full().bg(t.background).child(div().p(20).text_size(12).text_color(t.dim).child(L("左の一覧から PR を選ぶと、差分がここに出ます。", "Pick a pull request in the list on the left to see its diff here.")));
+    if (this.view === "diff") drawnAt(this, this.diffScroll.offset().y);
     return v_flex().flex_1().min_w(0).h_full().min_h(0).bg(t.background)
       .child(this.head(t))
       .when(Boolean(this.note || this.detailNote), (e) => e.child(div().px(16).py(6).flex_none().text_size(12).text_color(t.blocked).child([this.detailNote, this.note].filter(Boolean).join("\n"))))
@@ -3566,26 +3799,34 @@ export default class PrReview extends View {
         .child(div().id("pr-again").flex_none().h(22).px(8).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.pick({ ...pr, sha: pr.latest }, cx, this.current()?.path); }).child(L("読み直す", "Load it")))))
       // A plain row: its panes fill its height (h_flex would centre them and let the diff collapse).
-      .child(div().flex().flex_row().flex_1().min_h(0)
-        .when(this.files.length > 0, (e) => e.child(this.filesPane(t)).child(this.grip(t, "files", 1)))
-        .when(this.view === "code", (e) => e.child(this.codePane(t)))
+      .child(div().id("pr-panes").flex().flex_1().flex_grow(part).when(yields || few, (e) => e.flex_basis(few ? 220 : 300)).min_h(0).when(!over, (e) => e.flex_row()).when(over, (e) => e.flex_col())
+        .on_size_change((size, cx) => {
+          const was = this.filesMin ?? FILES_MIN;
+          // (In a low window the third that the files have at most is less than that.)
+          this.panesW = unzoom(size.width); this.filesMin = Math.min(FILES_MIN, unzoom(size.height) * 0.3);
+          if (this.filesMin !== was || this.filesOver() !== over || this.sideUnder() !== under) cx.notify();
+        })
+        .when(this.files.length > 0, (e) => e.child(this.filesPane(t, over).when(zoomed, (el) => el.invisible())))
+        .when(this.files.length > 0 && !over, (e) => e.child(this.grip(t, "files", 1)))
+        .when(this.view === "code", (e) => e.child(shown(this.codePane(t))))
         // The tests as cases (one test file's under its bar), in a column of their own: drawn where the
         // diff's list was, the swap back to the diff could not be drawn.
-        .when(this.view === "tests", (e) => e.child(v_flex().id("tests-col").flex_1().min_w(0).min_h(0)
+        .when(this.view === "tests", (e) => e.child(shown(v_flex().id("tests-col").flex_1().min_w(0).min_h(0))
           .when(this.tests?.scope === "file" && Boolean(this.current()), (el) => el.child(this.fileBar(t)))
           .child(testsPane(this, t))))
-        .when(this.view !== "code" && this.view !== "tests", (e) => e.child(v_flex().flex_1().min_w(0).min_h(0)
+        .when(this.view !== "code" && this.view !== "tests", (e) => e.child(shown(v_flex().flex_1().min_w(0).min_h(0)).when(zoomed, (el) => el.invisible())
           .when(Boolean(this.current()), (el) => el.child(this.fileBar(t)))
           .when(this.findOpen && Boolean(this.current()), (el) => el.child(this.findBar(t)))
           .when(this.view === "preview", (el) => el.child(previewPane(this, t)))
           .when(this.view !== "preview", (el) => el.child(div().id("pr-diff-pane").flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
             .on_size_change((size, cx) => {
               // The size comes in the window's pixels; the wrapping widths are the layout's (zoom 1).
-              const w = unzoom(size.width);
+              const w = unzoom(size.width), was = this.paneH, boxed = this.boxed;
               this.paneH = unzoom(size.height);
-              if (Math.abs((this.paneW ?? 0) - w) < 8) return;
+              this.boxed = Boolean(this.compose);
+              if (Math.abs((this.paneW ?? 0) - w) < 8) { if (this.keepPlace(was, boxed !== this.boxed)) cx.notify(); return; }
               this.paneW = w;
-              this.rebuild();
+              this.relayout(was);
               cx.notify();
             })
             // Pinned to the pane's edges: a percentage height has nothing definite to measure here.
@@ -3623,14 +3864,14 @@ export default class PrReview extends View {
                   if (i !== this.hoverRow) { this.hoverRow = i; if (this.drag && i != null) this.drag.to = i; moved = true; }
                   const s = this.sel;
                   if (s?.active && at && this.moveSel(at.i, s.side === "r" ? p.x - half - 1 : s.side === "l" ? Math.min(p.x, half) : p.x, at.y)) moved = true;
-                  const x = this.split ? (p.x < half ? p.x : p.x - half - 1) : p.x;
+                  const x = this.split && this.twoFit(this.current()) ? (p.x < half ? p.x : p.x - half - 1) : p.x;
                   const key = x < PLUS_W ? `${p.x < half ? "l" : "r"}${Math.floor(p.y / 6)}` : null;
                   if (key !== this.hoverKey) { this.hoverKey = key; moved = true; }
                   if (moved) cx.notify();
                   this.hoverMove("diff", p, unzoom(e.bounds?.width) ?? 0, null, cx);
                 })
                 .on_hover((on, cx) => { if (!on) this.hideHover(cx); if (!on && this.hoverRow != null) { this.hoverRow = null; cx.notify(); } })
-                .on_scroll_wheel((_e, cx) => this.hideHover(cx))
+                .on_scroll_wheel((_e, cx) => { wheeledAt(this, this.diffScroll.offset().y); this.hideHover(cx); })
                 // A drag that started on a + ends wherever the button is let go; so does a selection.
                 .on_mouse_up("left", (_e, cx) => {
                   if (this.drag && this.drag.pane == null) { this.dragged = this.endDrag(); cx.notify(); }
@@ -3651,13 +3892,11 @@ export default class PrReview extends View {
             .children([this.hoverPop(t, "diff", null, this.paneW ?? 0, this.paneH ?? 0)].filter(Boolean))
             .when(this.diffBusy, (e) => e.child(div().absolute().top(10).left(14).text_color(t.dim).child(L("差分を読み込み中…", "Loading the diff…"))))
             .when(!this.diffBusy && this.rows.length === 0 && !this.note, (e) => e.child(div().absolute().top(10).left(14).text_color(t.dim).child(L("この PR には表示できる差分がありません。", "This pull request has no diff to show."))))))
-          .when(Boolean(this.compose), (e) => e.child(this.composer(t)))))
-        .when(Boolean(this.side), (e) => e.child(this.grip(t, "side", -1)).child(v_flex().w(this.widths.side).flex_none().min_h(0).bg(t.chrome)
-          .child(h_flex().h(28).flex_none().px(12).items_center().text_size(11).font_medium().text_color(t.dim).border_b(1).border_color(t.border)
-            .child(div().flex_1().child(this.side === "info" ? L("PR の情報", "Details") : this.side === "merge" ? L("マージ", "Merge") : L("レビューを送信", "Submit review")))
-            .child(div().id("side-close").w(18).h(18).flex().items_center().justify_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .on_click((_e, cx) => { this.side = null; this.confirm = null; cx.notify(); }).child(ico("x", 12, t.dim))))
-          .child(this.side === "info" ? this.info(t) : this.side === "merge" ? mergePane(this, t) : this.sendPane(t)))));
+          .when(box && !foot, (e) => e.child(this.composer(t)))))
+        .when(Boolean(this.side) && !under, (e) => e.child(this.grip(t, "side", -1)).child(this.sidePane(t, false)))
+        .when(zoomed, (e) => e.child(zoomView(this, t))))
+      .when(foot, (e) => e.child(this.composer(t, true)))
+      .when(under, (e) => e.child(this.sidePane(t, true).when(few, (el) => el.flex_initial()).when(yields, (el) => el.flex_basis(100).min_h(28).flex_shrink(1000))));
   }
 
   // ---- the bar over the agent's session -----------------------------------
@@ -3702,6 +3941,7 @@ export default class PrReview extends View {
     ensurePreview(this, cx);
     ensureTests(this, cx);
     return div().id("review-root").flex().flex_row().size_full().min_h(0).bg(t.canvas).text_color(t.foreground)
+      .on_size_change((size, cx) => { const was = this.widthOf("list"); this.rootW = unzoom(size.width); if (this.widthOf("list") !== was) cx.notify(); })
       // Cmd+C copies the selected text while the screen itself has the keyboard (pressing on the
       // text gives it); a key pressed in an input travels up here too, and is left to the input.
       .track_focus(this.selFocus)
@@ -3715,9 +3955,8 @@ export default class PrReview extends View {
       .on_mouse_move((e, cx) => {
         // Only a pane's edge being dragged (a drag from a + has no pane).
         if (this.drag?.pane == null) return;
-        const p = PANES[this.drag.pane];
-        const width = Math.round(Math.max(p.min, Math.min(p.max, this.drag.width + this.drag.dir * (e.position.x - this.drag.x))));
-        if (width !== this.widths[this.drag.pane]) { this.widths[this.drag.pane] = width; cx.notify(); }
+        const width = Math.round(Math.max(PANES[this.drag.pane].min, Math.min(this.widest(this.drag.pane), this.drag.width + this.drag.dir * (e.position.x - this.drag.x))));
+        if (width !== this.widthOf(this.drag.pane)) { this.widths[this.drag.pane] = width; cx.notify(); }
       })
       .on_mouse_up("left", (_e, cx) => {
         // A selection let go of outside the lines ends there too.

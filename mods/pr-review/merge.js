@@ -164,8 +164,9 @@ export function mergePane(v, t) {
   const line = (text, color) => div().flex_none().text_color(color ?? t.muted).child(text);
   const stateOf = (p) => p.draft ? ["Draft", t.dim] : MERGEABLE.has(p.mergeState) ? [L("マージ可", "Can merge"), t.ansi2] : [p.mergeState, t.blocked];
   const pressable = ready && !v.merging;
-  return v_flex().flex_1().min_h(0).p(12).gap(8).text_size(12)
-    .when(!m || (!facts && !m.error), (el) => el.child(line(L("GitHub に状態を聞いています…", "Asking GitHub…"), t.dim)))
+  return v_flex().id("merge-scroll").flex_1().min_h(0).p(12).gap(8).overflow_y_scrollbar().text_size(12)
+    // (As tall as what is there for one pull request once GitHub answers: the button isn't moved from under the pointer.)
+    .when(!m || (!facts && !m.error), (el) => el.child(line(L("GitHub に状態を聞いています…", "Asking GitHub…"), t.dim).min_h(70)))
     .when(Boolean(m?.error), (el) => el.child(line(m.error, t.blocked)))
     .when(Boolean(facts), (el) => el
       .child(line(facts.stack

@@ -237,7 +237,7 @@ function diagram(v, t, b, id, room) {
 // than MAX_SIDE are not offered. It closes with 閉じる; "コメント" picks its block.
 const ZOOMS = [1, 1.5, 2, 3, 4];
 const MAX_SIDE = 3600;
-function zoomView(v, t) {
+export function zoomView(v, t) {
   const p = v.preview, z = p.zoom, d = z.block.diagram;
   const fits = (n) => n === 1 || Math.max(d.w, d.h) * n <= MAX_SIDE;
   if (!fits(z.scale)) z.scale = ZOOMS.filter(fits).pop();
@@ -319,10 +319,11 @@ export function ensurePreview(v, cx) {
   });
 }
 
-/** Between the diff and the preview of the file shown. */
+/** Between the diff and the preview of the file shown. The search is over the diff's lines: it closes with them. */
 export function togglePreview(v) {
   v.view = v.view === "preview" ? "diff" : "preview";
   if (v.view === "diff") v.preview = null;
+  else if (v.findOpen) v.closeFind();
 }
 
 // The comments of the file shown on the head side: GitHub's, thread by thread, and your drafts.
@@ -368,7 +369,8 @@ function target(v, start, end) {
 // A block was pressed: the comment box opens on its lines (what is written so far stays).
 function pick(v, start, end, label) {
   const p = v.preview;
-  p.sel = { start, end };
+  p.sel = { start, end, at: p.at };
+  p.at = null;
   const to = target(v, start, end);
   if (!to) {
     p.note = L(`${label} は差分に含まれていない（この PR で変わっていない）行なので、コメントできません。`, `${label} is not in the diff (this pull request didn't change it), so it can't take a comment.`);
@@ -402,30 +404,56 @@ export const oldLine = (n) => (n == null ? L("ファイル全体", "The whole fi
 
 // ---- drawing -----------------------------------------------------------------------------------
 
-/** The preview pane: what the file shows on the left, its comments on the right. */
+// Where the document and its comments don't fit side by side (320 each), as beside an open thread, the comments go under it.
+const listUnder = (v) => (v.previewW ?? 800) < 640;
+
+/** What an enlarged diagram is laid over: the document (`doc`); its comments too where they are under it (`pv`); and the
+ *  files' list where that is over both (`panes`, which the screen's middle draws). The document alone has no height for it
+ *  there. What is under it isn't drawn: its tips would come up over the diagram, and the wheel would scroll it as well. */
+export const zoomOver = (v) => (v.view !== "preview" || !v.preview?.zoom ? null : v.filesOver() ? "panes" : listUnder(v) ? "pv" : "doc");
+
+/** The preview pane: what the file shows on the left, its comments on the right, or under it. */
 export function previewPane(v, t) {
   const p = v.preview;
   const items = p ? commentsHere(v) : [];
-  return div().flex().flex_row().flex_1().min_h(0).min_w(0)
-    .child(v_flex().flex_1().min_w(0).min_h(0)
+  const under = listUnder(v), zoomed = zoomOver(v);
+  return div().id("pv").flex().flex_1().min_h(0).min_w(0).when(!under, (el) => el.flex_row()).when(under, (el) => el.flex_col())
+    .on_size_change((size, cx) => { v.previewW = unzoom(size.width); if (listUnder(v) !== under) cx.notify(); })
+    .on_mouse_move((e) => { if (p) p.paneBox = e.bounds; })
+    // Over its comments, it starts from the hint and some five lines, which a list with no comments leaves it.
+    .child(v_flex().flex_1().when(under, (el) => el.flex_basis(150)).min_w(0).min_h(0).when(zoomed === "pv", (el) => el.invisible())
       .child(toolbar(v, t))
       .child(div().id("pv-pane").flex_1().min_h(0).relative()
-        .on_size_change((size, cx) => { const w = unzoom(size.width); if (Math.abs((v.previewPaneW ?? 0) - w) >= 8) { v.previewPaneW = w; cx.notify(); } })
-        .on_mouse_move((e) => { if (p) p.paneBox = e.bounds; })
+        // Where in the document the pointer was pressed (`pick`).
+        .on_mouse_down("left", (e) => { if (p) p.at = v.previewScroll.offset().y + unzoom(e.local_position?.y ?? 0); })
+        .on_size_change((size, cx) => {
+          const w = unzoom(size.width), h = unzoom(size.height), other = Math.abs((v.previewPaneW ?? 0) - w) >= 8;
+          if (other) { v.previewPaneW = w; if (p?.sel) p.sel.at = null; cx.notify(); }
+          // The comment box opened under it: the block it is on stays in sight. One higher than the pane would go to its start
+          // instead: there the line pressed stays (mdView's last child), and for a reply nothing moves. A frame later: by then
+          // the block has told its height.
+          const line = v.compose?.line, k = p?.sel && line >= p.sel.start && line <= p.sel.end ? p.blocks.findIndex((b) => b.end >= line) : -1;
+          if (k >= 0) cx.timer.after(20, (cx) => {
+            const item = other || !(p.blocks[k].h > h) ? k : p.sel?.at != null ? p.blocks.length : -1;
+            if (item >= 0) { v.previewScroll.scroll_to_item(item); cx.notify(); }
+          });
+        })
         .when(!p || p.busy, (el) => el.child(div().p(16).text_size(12).text_color(t.dim).child(L("読み込み中…", "Loading…"))))
         .when(Boolean(p?.error), (el) => el.child(div().p(16).text_size(12).text_color(t.blocked).child(p.error)))
-        .when(Boolean(p && !p.busy && !p.error), (el) => el.child(mdView(v, t, items)))
-        .when(Boolean(p?.oldAt && !p.zoom), (el) => el.child(oldCard(t, p.oldAt)))
-        .when(Boolean(p?.zoom), (el) => el.child(zoomView(v, t)))))
-    .child(commentList(v, t, items, p ? outdatedHere(v) : []));
+        .when(Boolean(p && !p.busy && !p.error), (el) => el.child(mdView(v, t, items).when(zoomed === "doc", (md) => md.invisible())))
+        .when(zoomed === "doc", (el) => el.child(zoomView(v, t)))))
+    .child(commentList(v, t, items, p ? outdatedHere(v) : [], under).when(zoomed === "pv", (el) => el.invisible()))
+    .when(zoomed === "pv", (el) => el.child(zoomView(v, t)))
+    // Over the comments too: beside or under the document, they would hide the end of it.
+    .when(Boolean(p?.oldAt && !p.zoom), (el) => el.child(oldCard(t, p.oldAt)));
 }
 
 function toolbar(v, t) {
   const p = v.preview;
-  return h_flex().h(30).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border).text_size(12)
+  // Why a block can't take a comment goes under the hint where there is no room beside it.
+  return h_flex().min_h(30).flex_none().px(8).py(4).gap(4).items_center().flex_wrap().border_b(1).border_color(t.border).text_size(12)
     .child(div().flex_none().text_size(11).text_color(t.dim).child(L("ブロックを押すと、その行にコメントできます", "Press a block to comment on its lines")))
-    .child(div().flex_1())
-    .when(Boolean(p?.note), (el) => el.child(div().flex_none().max_w(520).truncate().text_size(11).text_color(t.blocked).child(p.note)));
+    .when(Boolean(p?.note), (el) => el.child(div().min_w(0).max_w(520).ml_auto().text_size(11).text_color(t.blocked).child(p.note)));
 }
 
 function hasComment(items, start, end) {
@@ -552,13 +580,13 @@ function blockGroups(ch, b, from, last) {
 
 // What the pointer on a rewritten block's bar shows: the block's changes as the diff has them, the
 // lines before (red) over the lines after (green), and in a rewritten line the words that changed
-// marked brighter. Under the block (over it when the block is low in the pane). `at` is the block's box
-// and the pane's, as the pointer last reported them. The card has no handlers, so the pointer goes
-// through it to the blocks below and their hovers.
+// marked brighter. Under the block; over it when the block is low in the pane, or the pane so low that what stands under it
+// would hide the card. `at` is the block's box and the pane's, as the pointer last reported them. The card has no
+// handlers, so the pointer goes through it to the blocks below and their hovers.
 const CARD_MAX = 40;
 function oldCard(t, at) {
   const { groups, block: b, pane } = at;
-  const left = unzoom(b.x - pane.x), top = unzoom(b.y - pane.y), bottom = unzoom(b.y + b.height - pane.y), h = unzoom(pane.height);
+  const left = Math.max(8, unzoom(b.x - pane.x)), top = unzoom(b.y - pane.y), bottom = unzoom(b.y + b.height - pane.y), h = unzoom(pane.height);
   // Each line its pieces; a rewritten one (a deleted line and the added one in its place) is compared.
   const rows = [];
   groups.forEach((g, k) => {
@@ -571,7 +599,7 @@ function oldCard(t, at) {
   // Pieces broken into words, so a long line wraps between them.
   const line = (r) => h_flex().flex_1().min_w(0).flex_wrap().pr(6)
     .children(r.pieces.flatMap((pc) => tokens(pc.text).map((w) => div().flex_none().when(pc.hit, (el) => el.bg(r.color + "66").rounded(2)).child(w))));
-  const card = v_flex().absolute().left(Math.max(8, left)).w(640).p(8).gap(6).rounded(R.md).border(1).border_color(t.border).bg(t.popover).shadow_md()
+  const card = v_flex().absolute().left(left).w(Math.min(640, unzoom(pane.width) - left - 8)).p(8).gap(6).rounded(R.md).border(1).border_color(t.border).bg(t.popover).shadow_md()
     .child(div().text_size(11).text_color(t.dim).child(L("変更前と変更後", "Before and after")))
     .child(v_flex().rounded(R.sm).overflow_hidden().font_family(settings().font_family ?? "JetBrains Mono").text_size(12).text_color(t.foreground)
       .children(shown.map((r) => (r ? h_flex().items_start().bg(r.color + "1f")
@@ -579,12 +607,14 @@ function oldCard(t, at) {
         .child(r.pieces.some((pc) => pc.text) ? line(r) : div().child(" "))
         : div().h(1).my(3).bg(t.border)))))
     .when(rows.length > CARD_MAX, (el) => el.child(div().text_size(11).text_color(t.dim).child(L(`ほか ${rows.length - CARD_MAX} 行`, `${rows.length - CARD_MAX} more lines`))));
-  return bottom < h / 2 ? card.top(bottom + 4) : card.bottom(h - top + 4);
+  return bottom < h / 2 && h - bottom >= Math.min(240, unzoom(b.y)) ? card.top(bottom + 4) : card.bottom(h - top + 4);
 }
 
 function mdView(v, t, items) {
   const p = v.preview;
   const ch = changes(v);
+  // How wide a diagram may be: a block's width without what is around the diagram in it.
+  const room = Math.min(920, (v.previewPaneW ?? 900) - 56) - 62;
   // The blocks are the scroll area's own children, so a comment's block can be scrolled to (reveal).
   return v_flex().id("pv-md").size_full().overflow_y_scroll().track_scroll(v.previewScroll).px(28).py(20).gap(2).text_size(14).text_color(t.foreground)
       // Scrolling moves the blocks from under the card: it goes until the pointer moves again.
@@ -597,14 +627,17 @@ function mdView(v, t, items) {
         const old = bar ? blockGroups(ch, b, from, last) : [];
         return div().id(`pvb-${k}`).flex_none().max_w(920).relative().pl(8 + b.indent * 20).pr(36).py(4).rounded(R.sm).border(1)
           .border_color(on ? t.accent : "#00000000").when(on, (el) => el.bg(t.accent + "14"))
+          .when(p.sel?.start >= b.start && p.sel.start <= b.end, (el) => el.on_size_change((size) => { b.h = unzoom(size.height); }))
           .cursor_pointer().hover((s) => s.border_color(t.input))
           .tooltip(`${lineLabel(b.start, b.end)} ${L("にコメント", "· comment")}`)
           .on_click((_e, cx) => { pick(v, b.start, b.end, lineLabel(b.start, b.end)); cx.notify(); })
-          .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, (v.previewPaneW ?? 900) - 420) : b.code ? codeBlock(t, b, `pvcode-${p.key}-${k}`) : mdText(v, `pvmd-${p.key}-${k}`, b.text))
+          .child(b.mermaid != null ? diagram(v, t, b, `pvmd-${p.key}-${k}`, room - b.indent * 20) : b.code ? codeBlock(t, b, `pvcode-${p.key}-${k}`) : mdText(v, `pvmd-${p.key}-${k}`, b.text))
           .when(here.length > 0, (el) => el.child(pin(t, here, 6, 4)))
           .when(Boolean(bar) && !old.length, (el) => el.child(bar))
           .when(old.length > 0, (el) => el.child(barHover(v, t, bar, k, old)));
-      }));
+      }))
+      // The line pressed, for the pane to keep in sight (`pv-pane`).
+      .when(p.sel?.at != null, (el) => el.child(div().absolute().top(p.sel.at - 20).w(1).h(40)));
 }
 
 // Brings the block holding line `n` to the top of the preview. A block can only be asked for with the
@@ -631,17 +664,18 @@ function pin(t, here, top, right) {
 
 // The comments of the file, in line order: GitHub's threads (with a reply button) and your drafts
 // (with an edit button). Those on what is selected stand out; a press selects their place.
-function commentList(v, t, items, old) {
+function commentList(v, t, items, old, under) {
   const p = v.preview;
   const md = (id, text) => div().text_size(12).text_color(t.foreground).child(mdText(v, id, text.length > 1500 ? `${text.slice(0, 1500)}…` : text));
   const small = (id, label, act) => div().id(id).flex_none().px(8).h(20).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_size(11).text_color(t.muted)
     .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { cx.stop_propagation(); act(cx); cx.notify(); }).child(label);
   // A comment of yours: Edit opens it in the comment box, Delete asks once more before deleting it.
+  // (The button keeps its place and width, so that Edit is never where the second press deletes: the heading says the rest.)
   const own = (c) => {
     if (!v.deletable({ kind: "thread", comment: c })) return [];
     const armed = v.deleteArmed === c.id, busy = v.deleting === c.id;
     return [small(`pv-cedit-${c.id}`, L("編集", "Edit"), () => v.startEdit(c)),
-      small(`pv-cdel-${c.id}`, busy ? L("削除中…", "Deleting…") : armed ? L("もう一度押すと削除", "Press again to delete") : L("削除", "Delete"), (cx) => v.deletePressed(c, cx))
+      small(`pv-cdel-${c.id}`, busy ? L("削除中", "Deleting") : armed ? L("もう一度", "Again") : L("削除", "Delete"), (cx) => v.deletePressed(c, cx)).w(50).px(0).justify_center()
         .text_color(armed ? t.background : t.ansi1).when(armed, (el) => el.bg(t.ansi1).border_color(t.ansi1))];
   };
   // A comment pressed: its lines are selected and the preview goes to them.
@@ -676,20 +710,26 @@ function commentList(v, t, items, old) {
     }
     return card
       .children(it.list.map((c, j) => v_flex().gap(2).when(j > 0, (el) => el.pl(8))
-        .child(h_flex().gap(6).items_center().children(v.avatarsIn([c]).map((p) => avatar(p, 16)))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(`@${c.user}`))
+        .child(h_flex().gap(6).items_center().when(v.deleteArmed === c.id, (el) => el.items_start()).children(v.avatarsIn([c]).map((p) => avatar(p, 16)))
+          .child(v.deleteArmed === c.id ? div().flex_1().min_w(0).text_size(11).font_medium().text_color(t.ansi1).child(L("削除すると戻せません", "Deletes it for good"))
+            : div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child(`@${c.user}`))
           .children(own(c)))
         .child(md(`pv-t-${c.id}`, c.body))))
       .children((it.drafts ?? []).map((x, j) => draftRow(x, `${key}-${j}`)))
       .child(h_flex().gap(6).child(div().flex_1())
         .child(small(`pv-reply-${key}`, L("返信", "Reply"), () => { const last = it.list[it.list.length - 1]; v.startReply({ comment: last, root: it.root }); })));
   };
-  return v_flex().w(320).flex_none().min_h(0).border_l(1).border_color(t.border).bg(t.chrome)
+  return v_flex().min_h(0).border_color(t.border).bg(t.chrome)
+    .when(!under, (el) => el.w(320).flex_none().border_l(1))
+    // Under the document: half of the height, or the lines that say there are none. Where the height is short, only their heading
+    // stays of those lines, and of the comments while one is written on the document (a reply is to one of them).
+    .when(under, (el) => (items.length + old.length ? el.flex_1().flex_basis(150) : el.h(100)).border_t(1))
+    .when(under && (!(items.length + old.length) || Boolean(v.compose && !v.compose.reply)), (el) => el.min_h(31).flex_shrink(1000))
     .child(h_flex().h(30).flex_none().px(12).items_center().border_b(1).border_color(t.border).text_size(11).font_medium().text_color(t.dim)
       .child(L(`このファイルのコメント（${items.length}）`, `Comments on this file (${items.length})`)))
     .child(div().id("pv-comments").flex_1().min_h(0).overflow_y_scroll()
       .child(v_flex().p(8).gap(8)
-        .when(items.length === 0, (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child(L("まだコメントはありません。左のプレビューで、ブロックを押すと書けます。", "No comments yet. Press a block in the preview to write one."))))
+        .when(items.length === 0, (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child(L("まだコメントはありません。プレビューのブロックを押すと書けます。", "No comments yet. Press a block in the preview to write one."))))
         .children(items.map((it, k) => card(it, `${k}`)))
         // After them, those on lines the diff no longer has.
         .when(old.length > 0, (el) => el

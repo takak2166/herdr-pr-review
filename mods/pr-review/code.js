@@ -214,7 +214,7 @@ export async function goplsHover(pr, name, path, line, nth = 1) {
   // (another code block) and the link.
   const parts = text.split(/\n-{3,}\n/).map((s) => s.trim()).filter(Boolean);
   const fence = /^```\w*\n([\s\S]*?)\n```$/;
-  const code = fence.exec(parts[0] ?? "")?.[1] ?? null;
+  const code = fence.exec(parts[0] ?? "")?.[1].replace(/\t/g, "    ") ?? null;
   const link = /^\[[^\]]*\]\((https:[^)]+)\)$/.exec(parts.at(-1) ?? "")?.[1] ?? null;
   const doc = parts.slice(code == null ? 0 : 1).filter((p) => !fence.test(p) && !/^\[[^\]]*\]\(https:[^)]+\)$/.test(p)).join("\n\n");
   return code == null && !doc ? null : { code, doc, link };

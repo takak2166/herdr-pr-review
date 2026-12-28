@@ -42,7 +42,7 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    (generated code, lock files, API descriptions, snapshots, mocks) last under `Generated`, dimmed,
    by their whole path.
 4. **The diff**, one file at a time. A bar: `Prev` / `Next`, the path, tags, a hint or the marked
-   name with its count and ‹ › ×, `Split` / `Unified` (a file with one side is always unified),
+   name with its count and ‹ › ×, `Split` / `Unified` (a file with one side, or a diff under 520px, is always unified),
    `Viewed`, a `Keys` chip (its tooltip lists the keys and what the mouse does); under 560px it wraps, the path
    keeping 100px, and the search's bar takes two rows under 320px. The list folds to a 44px rail
    (`<` at its top or `pr-review.fold-list`; kept across starts). Rows 20px: [+ 20][line number 40][mark 8] then the code; split, each half wraps. Added
@@ -58,6 +58,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    above it (`expand.js`); a row after the last hunk shows those below. A gap of one line is shown at
    once. Shown lines take no comments, as on GitHub.
 5. **The side pane** (400px; 280–800) for `Details`, `Submit review` or `Merge`.
+   The diff keeps 240px: where another pane open beside the review leaves less, the side pane goes under the diff and
+   the files over it (30% of the height at most), and the widths dragged come back with the room. The line in the
+   middle of the diff stays there when its width changes.
 6. **The agent pane** on the right (560px; 360–1100, hidden until asked): a bar of the pull
    requests' agent tabs and the tab's terminal.
 

@@ -323,8 +323,11 @@ const BAR_MIN = 320;
 
 // The keys keys.json gives one of this mod's commands, written as macOS menus write them ("⌥⌘V",
 // "⇧F7"): those of the shown layout's section, else of any section. Empty when no key does it.
+// Looked up in `keyTable`, which each draw reads once: a draw asks for some 60 keys, and the app copies its whole
+// table at every call -- most of the 50 ms after which the app gives a draw up and leaves the old picture there.
+let keyTable = [];
 function keysOf(command) {
-  const all = keys().filter((k) => k.action === `pr-review.${command}`);
+  const all = keyTable.filter((k) => k.action === `pr-review.${command}`);
   const here = all.filter((k) => k.section === `layout:${shared("layout")}`);
   return (here.length ? here : all).map((k) => keyLabel(k.keys));
 }
@@ -3689,6 +3692,7 @@ export default class PrReview extends View {
   draw(cx) {
     const t = theme();
     if (this.role === "chat-head") return this.chatHead(t);
+    keyTable = keys();
     this.openAsked(cx);
     this.readFull(cx);
     // A long file, in the diff or the code, goes on being colored after this draw (colorFile). Not at once

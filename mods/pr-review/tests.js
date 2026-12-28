@@ -20,6 +20,8 @@ const H = { file: 30, dir: 24, func: 26, case: 24, field: 20, more: 22, note: 24
 const FIELDS_SHOWN = 4;
 // Up to this many rows the list is a plain scroll area; more (every test of a repository) a virtual list.
 const PLAIN_ROWS = 600;
+// The most rows the app's virtual list takes.
+const MAX_ROWS = 10000;
 
 /** A file whose cases this view reads. */
 export const isGoTest = (path) => Boolean(path) && path.endsWith("_test.go");
@@ -64,7 +66,7 @@ export function ensureTests(v, cx) {
     s.prBusy = true;
     cx.spawn(async (cx) => {
       try { const changes = await readChanges(v, pr); if (v.tests === s) s.pr = changes; } catch (e) { if (v.tests === s) s.prError = String(e?.message ?? e); }
-      if (v.tests === s) { s.prBusy = false; v.testsRows = null; cx.notify(); }
+      if (v.tests === s) { s.prBusy = false; cx.notify(); }
     });
   }
   if (s.scope === "all" && !s.all && !s.allBusy && !s.allError) {
@@ -77,8 +79,14 @@ export function ensureTests(v, cx) {
         const files = await readCases(dir, pr, pr.sha, ["-all", "-names"]);
         if (v.tests === s) s.all = { files, total: files.reduce((n, f) => n + (f.funcs ?? []).reduce((m, fn) => m + Math.max(1, fn.cases.length), 0), 0) };
       } catch (e) { if (v.tests === s) s.allError = String(e?.message ?? e); }
-      if (v.tests === s) { s.allBusy = false; v.testsRows = null; cx.notify(); }
+      if (v.tests === s) { s.allBusy = false; cx.notify(); }
     });
+  }
+  // Every test's rows take longer than a draw has (a search asks each of thousands of cases): they are worked out
+  // after it, and the last ones stand until then.
+  if (s.scope === "all" && s.all && !s.rowsDue && v.testsRows?.key !== rowsKey(v)) {
+    s.rowsDue = true;
+    cx.timer.after(20, (cx) => { s.rowsDue = false; if (v.tests === s && s.scope === "all") rowsOf(v); cx.notify(); });
   }
 }
 
@@ -368,7 +376,9 @@ function groupRows(s, g, scope, rows) {
 
 // Every test of the head commit as a tree: folders (one-child chains joined), files, functions, cases.
 function treeRows(s, query) {
-  const m = marks(s);
+  const m = marks(s), touched = new Set((s.pr?.groups ?? []).map((g) => g.path));
+  // (Asked for every case: only in the files the pull request touches is there one to find.)
+  const markOf = (path, func, name) => (touched.has(path) ? m.get(caseKey(path, func, name)) : undefined);
   const q = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const hit = (...parts) => { const t = parts.join(" ").toLowerCase(); return q.every((w) => t.includes(w)); };
   // The tree: dirs map to children, files carry their functions (only matching cases when searching).
@@ -392,7 +402,7 @@ function treeRows(s, query) {
     for (const d of node.dirs.values()) { const x = count(d); n += x.n; c += x.c; }
     for (const f of node.files) for (const fn of f.funcs) {
       n += Math.max(1, fn.cases.length);
-      c += fn.cases.filter((x) => m.has(caseKey(f.path, fn.name, x.name))).length + (!fn.cases.length && m.has(caseKey(f.path, fn.name, "")) ? 1 : 0);
+      c += fn.cases.filter((x) => markOf(f.path, fn.name, x.name)).length + (!fn.cases.length && markOf(f.path, fn.name, "") ? 1 : 0);
     }
     node.n = n; node.c = c;
     return node;
@@ -409,6 +419,7 @@ function treeRows(s, query) {
       if (open) walk(d, depth + 1, `${prefix}${label}/`);
     }
     for (const f of node.files.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (rows.length > MAX_ROWS) return;
       const key = `F\t${f.path}`;
       const open = q.length > 0 || s.open.has(key);
       const n = f.funcs.reduce((x, fn) => x + Math.max(1, fn.cases.length), 0);
@@ -417,8 +428,8 @@ function treeRows(s, query) {
       for (const fn of f.funcs) {
         const fkey = `f\t${f.path}\t${fn.name}`;
         const fopen = q.length > 0 || s.open.has(fkey);
-        rows.push({ kind: "func", depth: depth + 1, key: fkey, path: f.path, f: { ...fn, status: m.get(caseKey(f.path, fn.name, "")) ?? "same" }, fold: fn.cases.length ? fopen : null, starts: false, line: fn.line, end: fn.end, side: "RIGHT", n: fn.cases.length });
-        if (fopen) for (const c of fn.cases) rows.push({ kind: "case", depth: depth + 2, path: f.path, c, status: m.get(caseKey(f.path, fn.name, c.name)) ?? "same", line: c.line, end: c.end, side: "RIGHT" });
+        rows.push({ kind: "func", depth: depth + 1, key: fkey, path: f.path, f: { ...fn, status: markOf(f.path, fn.name, "") ?? "same" }, fold: fn.cases.length ? fopen : null, starts: false, line: fn.line, end: fn.end, side: "RIGHT", n: fn.cases.length });
+        if (fopen) for (const c of fn.cases) rows.push({ kind: "case", depth: depth + 2, path: f.path, c, status: markOf(f.path, fn.name, c.name) ?? "same", line: c.line, end: c.end, side: "RIGHT" });
       }
     }
   };
@@ -426,14 +437,16 @@ function treeRows(s, query) {
   return { rows, n: root.n, c: root.c };
 }
 
+// What the rows of the current scope depend on.
+const rowsKey = (v, s = v.tests) => `${s.scope}|${s.scope === "file" ? v.current()?.path : ""}|${s.scope === "all" ? v.testsSearch.value() : ""}|${[...s.open].join(",")}|${[...s.shut].join(",")}|${Boolean(s.pr)}|${Boolean(s.all)}`;
+
 /** The rows of the current scope, cached until something they depend on changes. */
 function rowsOf(v) {
   const s = v.tests;
-  const query = s.scope === "all" ? v.testsSearch.value() : "";
-  const key = `${s.scope}|${s.scope === "file" ? v.current()?.path : ""}|${query}|${[...s.open].join(",")}|${[...s.shut].join(",")}|${Boolean(s.pr)}|${Boolean(s.all)}`;
+  const key = rowsKey(v);
   if (v.testsRows?.key === key) return v.testsRows;
   let rows = [], extra = {};
-  if (s.scope === "all" && s.all) { const t = treeRows(s, query); rows = t.rows; extra = { n: t.n, c: t.c }; }
+  if (s.scope === "all" && s.all) { const t = treeRows(s, v.testsSearch.value()); rows = t.rows; extra = { n: t.n, c: t.c }; }
   else if (s.scope !== "all" && s.pr) {
     // First, in "pr": what the pull request changes without changing its tests.
     if (s.scope === "pr" && (s.pr.gaps.length || s.pr.note)) {
@@ -449,6 +462,10 @@ function rowsOf(v) {
       if (g.error) rows.push({ kind: "note", depth: 1, text: `${L("読めませんでした", "Could not read")}: ${g.error}`, path: null });
       groupRows(s, g, s.scope, rows);
     }
+  }
+  if (rows.length > MAX_ROWS) {
+    rows.length = MAX_ROWS - 1;
+    rows.push({ kind: "note", depth: 0, text: L("多いので、ここまでを出しています。絞り込むと、残りも出せます。", "Too many to show: these are the first. Filter to see the rest."), path: null });
   }
   v.testsRows = { key, rows, sizes: rows.map((r) => H[r.kind === "tfile" ? "file" : r.kind] ?? 24), ...extra };
   return v.testsRows;
@@ -557,9 +574,9 @@ function row(v, t, r, i) {
 export function testsPane(v, t) {
   const s = v.tests;
   if (!s) return div().flex_1();
-  const busy = s.scope === "all" ? s.allBusy || (!s.all && !s.allError) : s.prBusy || (!s.pr && !s.prError);
   const error = s.scope === "all" ? s.allError : s.prError;
-  const data = !busy && !error ? rowsOf(v) : null;
+  const busy = s.scope === "all" ? s.allBusy || (!v.testsRows && !error) : s.prBusy || (!s.pr && !error);
+  const data = busy || error ? null : s.scope === "all" ? v.testsRows : rowsOf(v);
   const n = s.pr ? tally(s.pr.groups) : null;
   const tab = (id, label, tip) => div().id(`tests-tab-${id}`).flex_none().px(10).h(24).flex().items_center().rounded(R.md).text_size(12)
     .bg(s.scope === id ? t.selected : "#00000000").text_color(s.scope === id ? t.foreground : t.muted).cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))

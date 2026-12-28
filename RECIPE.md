@@ -298,6 +298,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   list's `offset().y` (layout px, the pointer unzoomed), for the `+`, drags, selection and the `コピー`
   chip (told from a press on its card by where it lands). A handler on anything inside a row (the
   blame tag too) makes the whole list draw nothing: draw plain text there.
+- Work out the rows of `全体` (every test of a large repository) after the draw, not in it, and read `keys()` once
+  per draw: together they can pass the half second, and the screen then stays as it was under an error.
 - `TextEncoder` does not exist in this runtime: decode git's octal-quoted paths via percent-encoding
   and `decodeURIComponent`.
 - Cut lines over 1000 columns before untabbing, and untab by splitting at the tabs: a regex that looks from the

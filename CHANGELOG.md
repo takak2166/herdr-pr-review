@@ -3,6 +3,21 @@
 Versions follow [Semantic Versioning](https://semver.org/). Each version is a git tag (`v0.1.0`)
 with a GitHub release. To update, see [Updating](README.md#updating).
 
+## v0.15.0 — 2026-12-28
+
+- Large diffs no longer freeze the screen: a long or minified file used to leave it at "loading", with
+  no key working after that. A file of more than 10,000 rows is cut there and says that the rest is on
+  GitHub.
+- With another pane open beside the review, everything stays in reach. The header's buttons go under the
+  title instead of off the edge, and the bars of the file, the search, the tests and the code view wrap.
+- The diff and the Markdown preview stay readable there too: the side pane goes under the diff and the
+  files over it, a split diff turns into one column, and the preview's comments go under the document.
+  The line being read stays in place when the width changes.
+- `Reload` brings the pull request on screen up to date as well: new replies, checks, and `Merged` or
+  `Closed` in the header.
+- `Open on GitHub` moved to the row with the pull request's number.
+- Fix: the list of every test of a large repository no longer ends in a red error over an old screen.
+
 ## v0.14.0 — 2026-12-24
 
 - Comments carry the GitHub picture of whoever wrote them, in the diff, the Markdown preview and

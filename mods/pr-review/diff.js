@@ -51,7 +51,10 @@ function unquote(path) {
 // The two paths of a file's first line, either of which may be quoted.
 const FILE_START = /^diff --git ("a\/(?:[^"\\]|\\.)*"|a\/.*?) ("b\/(?:[^"\\]|\\.)*"|b\/.*)$/;
 
-/** A unified diff as `{ files }`, in tree order with tests after the code and generated files last.
+/** A diff longer than this is `cut` there. */
+export const MAX_LINES = 20000;
+
+/** A unified diff as `{ files, cut }`, in tree order with tests after the code and generated files last.
  *  A file is `{ path, from, renamed, added, deleted, generated, test, add, del, rows }`; a row is
  *  `{ kind, text, path, number?, side?, line?, empty? }` with kind "file", "@", "+", "-", " " or "".
  *  `side` and `line` are where GitHub puts a comment on that row; `empty` ("renamed" or "binary")
@@ -59,7 +62,8 @@ const FILE_START = /^diff --git ("a\/(?:[^"\\]|\\.)*"|a\/.*?) ("b\/(?:[^"\\]|\\.
 export function parseDiff(text) {
   const files = [];
   let old = 0, next = 0, file = null, inHunk = false;
-  for (const line of text.split("\n")) {
+  const lines = text.split("\n"), cut = lines.length > MAX_LINES;
+  for (const line of cut ? lines.slice(0, MAX_LINES) : lines) {
     const start = FILE_START.exec(line);
     if (start) {
       file = { path: unquote(start[2]).slice(2), from: null, renamed: false, added: false, deleted: false, add: 0, del: 0, rows: [] };
@@ -92,5 +96,5 @@ export function parseDiff(text) {
   }
   // Files are read as a tree shows them: the code, then its tests, then the generated ones.
   files.sort((a, b) => group(a) - group(b) || treeOrder(a.path, b.path));
-  return { files };
+  return { files, cut };
 }

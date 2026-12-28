@@ -29,7 +29,7 @@ const PR_FIELDS = `
   labels(first: 5) { nodes { name color } }
   assignees(first: 3) { nodes { login } }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
-  viewerLatestReview { state submittedAt }
+  viewerLatestReview { state submittedAt commit { oid } }
   latestReviews(first: 10) { nodes { author { login __typename } } }
   viewerDidAuthor`;
 
@@ -88,7 +88,7 @@ const slim = (n) => ({
   assignees: (n.assignees?.nodes ?? []).map((a) => a.login),
   ci: n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
   pushedAt: n.commits?.nodes?.[0]?.commit?.committedDate ?? n.updatedAt,
-  myReview: n.viewerLatestReview ? { state: n.viewerLatestReview.state, at: n.viewerLatestReview.submittedAt } : null,
+  myReview: n.viewerLatestReview ? { state: n.viewerLatestReview.state, at: n.viewerLatestReview.submittedAt, sha: n.viewerLatestReview.commit?.oid ?? null } : null,
   mine: n.viewerDidAuthor,
   // The people (not bots) who have reviewed it, each once.
   reviewers: (n.latestReviews?.nodes ?? []).filter((r) => r.author && r.author.__typename !== "Bot").map((r) => r.author.login),
@@ -133,14 +133,15 @@ export async function prDetail(pr) {
     gh(["pr", "view", pr.url, "--json", "body,commits,reviews,comments,statusCheckRollup,mergeable,mergeStateStatus"]),
     api(host, ["--paginate", `repos/${pr.repo}/pulls/${pr.number}/comments?per_page=100`, "--jq",
       ".[] | {id, reply: .in_reply_to_id, path, line: (.line // .original_line), side: (.side // \"RIGHT\"), outdated: (.line == null and .subject_type != \"file\"), whole: (.subject_type == \"file\"), user: .user.login, avatar: .user.avatar_url, body, at: .created_at}"]),
-    // Whether each thread is resolved (and may be, by you), and the pictures of those who reviewed or commented: only GitHub's
+    // Whether each thread is resolved (and may be, by you), which commits are merges, and the pictures of those who reviewed or commented: only GitHub's
     // GraphQL API says so (the first 100 threads).
     api(host, ["graphql", "-f", `query=${THREADS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${pr.number}`]),
   ]);
   const d = JSON.parse(view);
   const threadOf = new Map();
-  const { reviewThreads, reviews, comments } = JSON.parse(found).data.repository.pullRequest;
+  const { reviewThreads, reviews, comments, commits } = JSON.parse(found).data.repository.pullRequest;
   for (const t of reviewThreads.nodes) for (const c of t.comments.nodes) threadOf.set(c.databaseId, t);
+  const merges = new Set(commits.nodes.filter((n) => n.commit.parents.totalCount > 1).map((n) => n.commit.oid));
   const lines = inline.split("\n").filter(Boolean).map((line) => JSON.parse(line));
   return {
     // Each commenter's picture, by login (plainLogin): its address on GitHub.
@@ -149,7 +150,7 @@ export async function prDetail(pr) {
     body: d.body ?? "",
     mergeable: d.mergeable ?? null,
     mergeState: d.mergeStateStatus ?? null,
-    commits: (d.commits ?? []).map((c) => ({ oid: c.oid.slice(0, 7), title: c.messageHeadline, author: c.authors?.[0]?.login ?? c.authors?.[0]?.name ?? "", at: c.committedDate })),
+    commits: (d.commits ?? []).map((c) => ({ oid: c.oid, merge: merges.has(c.oid), title: c.messageHeadline, author: c.authors?.[0]?.login ?? c.authors?.[0]?.name ?? "", at: c.committedDate })),
     reviews: (d.reviews ?? []).filter((r) => r.state !== "PENDING").map((r) => ({ user: r.author?.login ?? "", state: r.state, body: r.body ?? "", at: r.submittedAt })),
     comments: (d.comments ?? []).map((c) => ({ user: c.author?.login ?? "", body: c.body ?? "", at: c.createdAt })),
     checks: (d.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context ?? "", state: c.conclusion || c.state || c.status || "" })),
@@ -319,6 +320,7 @@ export async function setViewed(pr, prId, path, on) {
 const THREADS = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     reviewThreads(first: 100) { nodes { id isResolved viewerCanResolve viewerCanUnresolve comments(first: 100) { nodes { databaseId } } } }
+    commits(first: 100) { nodes { commit { oid parents(first: 1) { totalCount } } } }
     reviews(last: 100) { nodes { author { login avatarUrl } } }
     comments(last: 100) { nodes { author { login avatarUrl } } } } } }`;
 const REPLY = `mutation($review: ID!, $thread: ID!, $body: String!) {

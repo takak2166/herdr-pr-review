@@ -32,7 +32,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
    it (on more than one row if need be) where the title would get less than 320px: a segmented `Diff | Code | Tests`; `Details`, `Research`, `Ask <agent>` (`Ask Claude Code`); `Submit review` (with the draft count),
    on your own pull request `Run CI again` (when its checks failed) and `Merge`.
    One button is filled: `Submit review`, or `Merge` on your own pull request. Buttons and inputs have 4px corners, cards 8px. `Ask <agent>` opens a row of question chips and an input.
-3. **The files** (250px; 160–560): `Viewed N / M` over a tree. Folders (chevron, `name/`, folded by
+3. **The files** (250px; 160–560): `Viewed N / M` over a tree, with `Since` (once you reviewed an earlier commit) and
+   `Commits` (with two or more) at the end of that row. Folders (chevron, `name/`, folded by
    a click; a folder holding one folder is joined with it), then files: a Viewed checkbox, the name,
    `Added` / `Deleted` / `Renamed`, the count of comments on it, a research badge (findings not
    drafted or dismissed, colored by the most severe: `must n` in red, else the count in yellow or
@@ -95,6 +96,14 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   with the diff, and code, research and comments go with that commit. A later reading of the list that finds
   another head keeps the diff shown and puts a line above it (`この PR は、開いたあとに更新されています`) with
   `読み直す`, which opens the new diff at the same file.
+- **Parts of the diff** (`part.js`): `Commits` shows one commit's changes, first the one after your last review;
+  a commit in `Details` opens the same way. `Since` shows what changed between the commit you last reviewed and the
+  head. A line over the panes says which (`2 / 5`, the commit, ‹ ›) and goes back with `Whole pull request`. The
+  changes come from the clone (a commit it lacks is fetched), else from GitHub's compare, which can't tell those of a
+  rewritten history. Lines are matched with the pull request's whole diff: one that a later commit changed
+  takes no comment. A merge commit and `Since` show only the files the pull request changes; the base's changes to
+  those may be among them, and the line says so. Viewed is on the pull request's file as a whole, so one commit
+  shows no marks. Commands `pr-review.next-commit`, `prev-commit`, `since-review`.
 - **Viewed** is GitHub's own mark (`viewerViewedState`, `markFileAsViewed` / `unmarkFileAsViewed`),
   read when the pull request opens; marking the shown file goes on to the next one not viewed, in the code
   view too. There, this and the next and previous file keys pass over deleted files, which have no code to show.
@@ -273,7 +282,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
 - `mods/pr-review/`: `main.js` (the view; roles `main` and `chat-head`), `i18n.js` (`L(ja, en)` and
   the Mac's language), `github.js` (`gh`: GraphQL search, `gh pr view` / `diff` with a per-file
   fallback for very large pull requests, review comments, Viewed marks, `submitReview`), `diff.js`
-  (unified diff → rows; quoted and non-ASCII paths; tree order, then tests, generated files last), `highlight.js`
+  (unified diff → rows; quoted and non-ASCII paths; tree order, then tests, generated files last), `part.js` (one commit's
+  changes, or those since your review), `highlight.js`
   (a small per-language tokenizer), `code.js` (files, definitions, uses, blame from the local clone
   with `git show` / `git grep` / `git blame`), `tree.sh` (the head commit taken out of the clone's
   git objects into a cache folder, the five most recent kept), `research.js` and `research.sh` (the research: the

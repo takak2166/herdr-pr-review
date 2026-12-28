@@ -4,6 +4,7 @@ A [Herdr](https://herdr.dev) layout for reviewing GitHub pull requests. [日本�
 
 - Your pull requests and review requests, on github.com and on a company's own GitHub (`<name>.ghe.com`), grouped by what to do next: To review, To fix, Waiting, Watching
 - The diff file by file, from a folder tree (tests and generated files grouped after the code), with syntax colors (unified or split) and the words a changed line changed marked as GitHub marks them, the lines hidden around a change shown 20 at a time with a press, and GitHub's Viewed marks; when the pull request is pushed to while you read, a line above the diff says so and loads the new one with a press
+- One commit at a time, or only what changed since your last review; what you comment there goes on the pull request's own lines
 - Line and multi-line comments and replies, drafted locally (a half-written one is kept when you move on, and a draft follows its line when a push moves it) and submitted as one review, or a reply sent on its own at once; a thread is resolved, or reopened, with a press, and resolved ones stay folded until clicked; comments on outdated lines and on lines the diff leaves out shown at the end of their file, those on the whole file at its top; each with its writer's GitHub picture; copy a draft, or all of them, with its file and line
 - Go tests as a list of cases: those the pull request adds, changes (with the fields that changed) and removes, the functions it changes whose tests it leaves as they were, and every test of the repository with a search; press a case to go to its lines
 - A preview of Markdown files: press a block (heading, paragraph, list item, table, quote, code) to comment on its lines, or press a comment to jump to its lines; changed lines marked at the left (added, rewritten, deleted), with the lines before and after, changed words marked, on the mark; code fences colored by language; Mermaid diagrams drawn as SVG, enlarged with a click and dragged about
@@ -82,6 +83,13 @@ By hand: replace `mods/pr-review/` and `layouts/pr-review.json` with the new ver
 | Cmd+R | Load the pull request again |
 
 The changes, findings and comments keys are Cursor's (VS Code's) own. Buttons and tooltips show their key, and the `Keys` chip in the file's bar lists them all.
+
+These commands have no key until you give them one in `keys.json`:
+
+| Command | Does |
+|---|---|
+| `pr-review.next-commit` / `pr-review.prev-commit` | Next / previous commit's changes |
+| `pr-review.since-review` | What changed since your last review (again: the whole pull request) |
 
 ## Your own tabs and questions
 

@@ -11,7 +11,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
 import { exec, hc, run, theme, settings, spaces, panes, props, home, appHome, readTextFile, notify, shared, setShared, nextCommand, checking, knownAgents, keys } from "herdr";
 import { hosts, hostOf, repoUrl, searchPrs, onePr, prDetail, prDiff, submitReview, postReply, setResolved, deleteComment, editComment, viewerLogin, slackThreads, viewedFiles, setViewed, bodyParts, imagesOf, avatarsOf, plainLogin } from "./github.js";
-import { parseDiff, treeOrder, expandTabs } from "./diff.js";
+import { parseDiff, treeOrder, expandTabs, MAX_LINES } from "./diff.js";
+import { partFiles } from "./part.js";
 import { expandable, readFull, reveal, STEP } from "./expand.js";
 import { L, setLang, currentLang, macLang } from "./i18n.js";
 import { languageOf, highlightLine, sliceSegs, segColors } from "./highlight.js";
@@ -24,7 +25,6 @@ import { loadMerge, rerunCi, mergePane } from "./merge.js";
 // The lists are asked for again this often.
 const LIST_MS = 300000;
 // A diff longer than this many lines is cut (GitHub has the rest).
-const MAX_LINES = 20000;
 // So is one file with more rows than the app's list takes (with any more, the whole screen can't be drawn).
 const MAX_ROWS = 10000;
 // A tab of your own (config.json `tabs`) lists up to this many pull requests.
@@ -403,6 +403,7 @@ const KEY_HELP = [
   ["next-finding", "次の下調べ", "Next finding"], ["prev-finding", "前の下調べ", "Previous finding"],
   ["next-comment", "次のコメント", "Next comment"], ["prev-comment", "前のコメント", "Previous comment"],
   ["next-file", "次のファイル", "Next file"], ["prev-file", "前のファイル", "Previous file"],
+  ["next-commit", "次のコミット", "Next commit"], ["prev-commit", "前のコミット", "Previous commit"], ["since-review", "前回のレビュー以降", "Since your review"],
   ["next", "次の PR", "Next pull request"], ["prev", "前の PR", "Previous pull request"],
   ["viewed", "確認済み", "Viewed"], ["split", "左右に並べる・1 列", "Split or unified"],
   ["press-research", "下調べ", "Research"], ["fold-list", "PR 一覧を畳む・広げる", "Fold or open the list"], ["info", "情報", "Details"], ["send", "レビューを送信", "Submit review"],
@@ -458,7 +459,10 @@ export default class PrReview extends View {
     this.open = { body: true };
     this.picked = null;
     this.detail = null;
-    this.files = [];
+    // The files shown: the pull request's (`whole`), or those of the part of its changes shown (`part`:
+    // `{ commit, files, cut }`, showPart), null for all of them.
+    this.files = this.whole = [];
+    this.part = null;
     this.rows = [];
     this.sizes = [];
     this.width = 300;
@@ -648,6 +652,8 @@ export default class PrReview extends View {
     else if (c.startsWith("agent-")) this.setAgent(c.slice(6));
     // `model-2`: the agent's second model in config.json's `research.<agent>.models`.
     else if (/^model-\d+$/.test(c)) { const m = this.modelChoices()[Number(c.slice(6)) - 1]; if (m) this.setModel(m.model); }
+    else if (c === "next-commit" || c === "prev-commit") this.stepCommit(c === "next-commit" ? 1 : -1, cx);
+    else if (c === "since-review") { if (this.part && !this.part.commit) this.showPart(null, cx); else if (this.sinceReview()) this.showPart({ commit: null }, cx); }
     else if (c === "viewed") { const f = this.shownFile(); if (f) this.toggleViewed(f, cx); }
     else if (c === "split") this.setSplit(!this.split);
     else if (c === "fold-list") { this.listFolded = !this.listFolded; save("list-folded", this.listFolded); }
@@ -1031,7 +1037,8 @@ export default class PrReview extends View {
     this.tests = null;
     this.testsRows = null;
     this.diffText = null;
-    this.files = [];
+    this.files = this.whole = [];
+    this.part = null;
     this.file = null;
     this.note = null;
     this.detailNote = null;
@@ -1074,10 +1081,10 @@ export default class PrReview extends View {
         if (moved) { this.research = null; readFound(this.picked); }
         this.viewedOn = v.error ? null : { url: pr.url, id: v.id, viewed: v.viewed };
         this.diffText = diff;
-        const lines = diff.split("\n");
-        this.files = parseDiff(lines.length > MAX_LINES ? lines.slice(0, MAX_LINES).join("\n") : diff).files;
+        const { files, cut } = parseDiff(diff);
+        this.files = this.whole = files;
         this.note = [
-          lines.length > MAX_LINES ? L(`差分が長いため、先頭 ${MAX_LINES.toLocaleString()} 行までを表示しています。続きは GitHub で見てください。`, `The diff is long: its first ${MAX_LINES.toLocaleString()} lines are shown. The rest is on GitHub.`) : null,
+          cut ? L(`差分が長いため、先頭 ${MAX_LINES.toLocaleString()} 行までを表示しています。続きは GitHub で見てください。`, `The diff is long: its first ${MAX_LINES.toLocaleString()} lines are shown. The rest is on GitHub.`) : null,
           v.error ? `${L("Viewed の印を GitHub から読めませんでした", "Could not read the Viewed marks from GitHub")}: ${v.error}` : null,
         ].filter(Boolean).join("\n") || null;
         this.file = (this.files.find((f) => f.path === file) ?? this.files.find((f) => !this.isViewed(f)) ?? this.files[0])?.path ?? null;
@@ -1089,6 +1096,75 @@ export default class PrReview extends View {
       }
       if (still()) { this.diffBusy = false; cx.notify(); }
     });
+  }
+
+  // ---- a part of the changes (part.js) -------------------------------------
+
+  // Shows one commit's changes, those since your last review (`commit` null), or with `part` null the whole
+  // again. What was shown stays until they are read.
+  showPart(part, cx) {
+    const pr = this.picked, last = this.part;
+    if (!part && !last) return;
+    this.part = part;
+    if (!part) { if (this.files !== this.whole) this.takeFiles(this.whole); return; }
+    cx.spawn(async (cx) => {
+      let got = null, error = null;
+      try { got = await partFiles(pr, part.commit, this.whole); } catch (e) { error = String(e?.message ?? e); }
+      if (this.part !== part) return;
+      if (error) { this.part = last?.files ? last : null; notify({ title: L("この範囲の差分を読めませんでした", "Could not read these changes"), body: error.slice(0, 200), level: "warning" }); }
+      else { Object.assign(part, got); this.takeFiles(part.files); }
+      cx.notify();
+    });
+  }
+
+  // These files are the ones shown, at the same one when it is among them.
+  takeFiles(files) {
+    this.keepUnsent();
+    this.files = files;
+    if (this.view !== "diff") { this.dropLookups(); this.view = "diff"; }
+    if (!files.some((f) => f.path === this.file)) this.file = files[0]?.path ?? null;
+    this.diffAt = null;
+    this.sel = null;
+    this.rowsOf = null;
+    this.rebuild();
+    this.scrollDiff(0);
+  }
+
+  // What changed since your last review can be told: there is one, on a commit that isn't the last.
+  sinceReview() { const was = this.picked?.myReview?.sha; return Boolean(was && this.whole.length && was !== this.picked.sha); }
+
+  // The commit after (or before) the one shown; from the whole, the first one after your last review.
+  stepCommit(by, cx) {
+    const list = this.whole.length ? this.detail?.commits ?? [] : [];
+    const at = this.part?.commit ? list.findIndex((c) => c.oid === this.part.commit.oid) + by : (list.findIndex((c) => c.oid === this.picked.myReview?.sha) + 1) % (list.length || 1);
+    if (list[at]) this.showPart({ commit: list[at] }, cx);
+  }
+
+  // The line over the panes while a part of the changes is shown: which, and the way on and back.
+  partBar(t) {
+    const { commit, files, cut } = this.part, list = this.detail?.commits ?? [], at = commit ? list.findIndex((c) => c.oid === commit.oid) : -1;
+    const step = (id, icon, tip, on, go) => div().id(id).size(20).flex_none().flex().items_center().justify_center().rounded(R.sm).opacity(on ? 1 : 0.35)
+      .when(on, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(tip).on_click((_e, cx) => { go(cx); cx.notify(); })).child(ico(icon, 12, t.muted));
+    const since = () => {
+      const k = list.findIndex((c) => c.oid === this.picked.myReview.sha), at = ago(this.picked.myReview.at), after = list.slice(k + 1);
+      const mixed = k < 0 || after.some((c) => c.merge) ? L("（ベースの変更が混ざることがあります）", " (the base's changes may be among them)") : "";
+      return (k < 0 ? L(`前回のレビュー（${at}）以降。履歴が書き換えられています`, `Since your review (${at}). The history was rewritten`)
+        : L(`前回のレビュー（${at}）以降のコミット ${after.length} 件`, `${after.length} commit(s) since your review (${at})`)) + mixed;
+    };
+    return h_flex().id("part-bar").h(28).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border).bg(t.accent + "14").text_size(12)
+      .tooltip(L("行コメントは、いまの PR の差分にも残っている行にだけ付けられます。あとのコミットで変わった行には ＋ が出ません。", "Comments go only on lines the pull request's diff still has: a line changed by a later commit shows no +."))
+      .when(Boolean(commit), (e) => e.child(h_flex().flex_none().gap(2).items_center()
+        .child(step("part-prev", "chevron-left", withKey(L("前のコミット", "Previous commit"), "prev-commit"), at > 0, (cx) => this.stepCommit(-1, cx)))
+        .child(step("part-next", "chevron-right", withKey(L("次のコミット", "Next commit"), "next-commit"), at < list.length - 1, (cx) => this.stepCommit(1, cx))))
+        .child(div().flex_none().text_color(t.muted).child(`${at + 1} / ${list.length}`))
+        .child(div().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(t.muted).child(commit.oid.slice(0, 7))))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(commit ? commit.title : since()))
+      .when(Boolean(commit?.merge), (e) => e.child(div().flex_none().text_size(11).text_color(t.muted).child(L("マージ（この PR のファイルだけ）", "Merge (this pull request's files only)"))))
+      .when(!files, (e) => e.child(div().flex_none().text_size(11).text_color(t.accent).child(L("読み込み中…", "Reading…"))))
+      .when(files?.length === 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.muted).child(L("変わったファイルはありません", "No files changed"))))
+      .when(Boolean(cut), (e) => e.child(div().flex_none().text_size(11).text_color(t.blocked).child(L(`先頭 ${MAX_LINES.toLocaleString()} 行まで`, `First ${MAX_LINES.toLocaleString()} lines`))))
+      .child(div().id("part-off").flex_none().h(20).px(8).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_size(11).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.showPart(null, cx); cx.notify(); }).child(L("PR 全体に戻る", "Whole pull request")));
   }
 
   // ---- the code view --------------------------------------------------------
@@ -1642,7 +1718,8 @@ export default class PrReview extends View {
 
   draftsOf() { return this.drafts[this.picked?.url] ?? []; }
   // GitHub's Viewed mark on a file of the pull request shown.
-  isViewed(file) { return this.viewedOn?.url === this.picked?.url && Boolean(this.viewedOn?.viewed.has(file.path)); }
+  // (Not while one commit is shown: the mark is on the whole of what the pull request does to the file.)
+  isViewed(file) { return !this.part?.commit && this.viewedOn?.url === this.picked?.url && Boolean(this.viewedOn?.viewed.has(file.path)); }
 
   // The file the diff shows.
   current() {
@@ -1931,6 +2008,7 @@ export default class PrReview extends View {
   // one not viewed. The mark shows at once and is taken back if GitHub refuses it.
   toggleViewed(file, cx) {
     const v = this.viewedOn;
+    if (this.part?.commit) { notify({ title: L("コミットの差分では、確認済みにできません", "Can't mark Viewed on one commit"), body: L("GitHub の Viewed は、PR 全体でのファイルの印です。", "GitHub's Viewed is on the whole of the pull request's file."), level: "info" }); return; }
     if (!v || v.url !== this.picked?.url) { notify({ title: L("Viewed の印を付けられません", "Can't mark Viewed"), body: L("GitHub から印を読めていません。PR を開き直してください。", "The marks were not read from GitHub. Open the pull request again."), level: "warning" }); return; }
     const marking = !v.viewed.has(file.path), pr = this.picked;
     if (marking) v.viewed.add(file.path); else v.viewed.delete(file.path);
@@ -2055,14 +2133,14 @@ export default class PrReview extends View {
       flush();
     }
     // Comments on unchanged lines the diff leaves out (GitHub takes them on lines it shows when asked), after
-    // the file's lines.
-    const away = threads.filter((c) => !shownLines.has(`${c.side}:${c.line}`)).sort((a, b) => a.line - b.line);
+    // the file's lines. (A part of the changes has only the comments on its lines: the others are the whole's.)
+    const away = this.part ? [] : threads.filter((c) => !shownLines.has(`${c.side}:${c.line}`)).sort((a, b) => a.line - b.line);
     if (away.length) {
       push({ kind: "outdated-head", count: new Set(away.map((c) => c.reply ?? c.id)).size, away: true }, ROW_H + 16);
       threadsOf(away, "away");
     }
     // The comments on lines this diff no longer has, after the file's lines, in the order of those lines.
-    const old = (this.detail?.threads ?? []).filter((c) => c.outdated && c.path === file?.path).sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+    const old = (this.part ? [] : this.detail?.threads ?? []).filter((c) => c.outdated && c.path === file?.path).sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     if (old.length) {
       push({ kind: "outdated-head", count: new Set(old.map((c) => c.reply ?? c.id)).size }, ROW_H + 16);
       threadsOf(old, true);
@@ -2095,7 +2173,7 @@ export default class PrReview extends View {
   // A draft still has its place: the line it is on is in the diff, or (a reply) the comment it answers is still there.
   anchored(d) {
     if (d.reply) return (this.detail?.threads ?? []).some((c) => (c.reply ?? c.id) === d.reply);
-    const has = (line, text) => this.files.some((f) => f.path === d.path && f.rows.some((r) => r.line === line && r.side === d.side && (text == null || r.text === text)));
+    const has = (line, text) => this.whole.some((f) => f.path === d.path && f.rows.some((r) => r.line === line && r.side === d.side && (text == null || r.text === text)));
     return has(d.line, d.text) && (d.startLine == null || has(d.startLine));
   }
 
@@ -2104,7 +2182,7 @@ export default class PrReview extends View {
   placeDrafts() {
     for (const d of this.draftsOf()) {
       if (d.reply || d.text == null || this.anchored(d)) continue;
-      const rows = (this.files.find((f) => f.path === d.path)?.rows ?? []).filter((r) => r.side === d.side && r.text === d.text);
+      const rows = (this.whole.find((f) => f.path === d.path)?.rows ?? []).filter((r) => r.side === d.side && r.text === d.text);
       if (rows.length !== 1) continue;
       if (d.startLine != null) d.startLine += rows[0].line - d.line;
       d.line = rows[0].line;
@@ -2272,10 +2350,10 @@ export default class PrReview extends View {
     return true;
   }
 
-  // Which hunk of the shown file a line is in (GitHub takes a multi-line comment within one hunk only).
+  // Which hunk of the shown file's whole diff a line is in (GitHub takes a multi-line comment within one hunk only).
   hunkOf({ line, side }) {
     let hunk = -1;
-    for (const r of this.current()?.rows ?? []) {
+    for (const r of this.whole.find((f) => f.path === this.file)?.rows ?? []) {
       if (r.kind === "@") hunk++;
       else if (r.line === line && r.side === side) return hunk;
     }
@@ -2616,7 +2694,7 @@ export default class PrReview extends View {
     const range = startLine != null && startLine < line ? { startLine } : {};
     const finding = this.compose.finding ? { finding: this.compose.finding } : {};
     // What the line says: the draft stays with it when a push moves it (placeDrafts).
-    const text = this.files.find((f) => f.path === path)?.rows.find((r) => r.line === line && r.side === side)?.text;
+    const text = this.whole.find((f) => f.path === path)?.rows.find((r) => r.line === line && r.side === side)?.text;
     if (index == null) list.push({ path, line, side, body, ...(text != null ? { text } : {}), ...range, ...(reply ? { reply, to } : {}), ...finding }); else list[index] = { ...list[index], body };
     save("drafts", this.drafts);
     if (this.compose.finding) this.openFindings.delete(this.compose.finding);
@@ -2635,7 +2713,7 @@ export default class PrReview extends View {
     if (!this.detail || this.diffText == null) { this.researchError = L("PR の本文と差分を読み込んでから押してください。", "Wait until the description and the diff have loaded."); return; }
     this.researching.add(pr.url);
     this.researchError = null;
-    const job = { body: shownText(this.detail.body ?? "", 20000), diff: this.diffText, files: this.files, mine: Boolean(pr.mine), agent: this.agent, ...this.researchSet() };
+    const job = { body: shownText(this.detail.body ?? "", 20000), diff: this.diffText, files: this.whole, mine: Boolean(pr.mine), agent: this.agent, ...this.researchSet() };
     cx.spawn(async (cx) => {
       try {
         const r = await runResearch(pr, job);
@@ -3097,6 +3175,9 @@ export default class PrReview extends View {
   }
 
   filesPane(t, over) {
+    const marks = !this.part?.commit, since = Boolean(this.part) && marks;
+    const chip = (id, label, tip, on, go) => div().id(id).flex_none().h(20).px(6).flex().items_center().rounded(R.sm).bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click((_e, cx) => { if (on) this.showPart(null, cx); else go(cx); cx.notify(); }).child(label);
     const read = this.files.filter((f) => this.isViewed(f)).length;
     const drafted = new Set(this.draftsOf().map((d) => d.path));
     // How many comments GitHub has on each file's lines: the diff shows one file, so the list says where the talk is.
@@ -3122,10 +3203,10 @@ export default class PrReview extends View {
           else this.showFile(f.path, cx);
           cx.notify();
         })
-        .child(div().id(`v-${i}-${f.path}`).w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4)
+        .when(marks, (el) => el.child(div().id(`v-${i}-${f.path}`).w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4)
           .hover((s) => s.bg(t.selected)).tooltip(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにする（GitHub の Viewed）", "Mark as viewed (GitHub's Viewed)"))
           .on_click((_e, cx) => { cx.stop_propagation(); this.toggleViewed(f, cx); cx.notify(); })
-          .child(checkBox(viewed, t)))
+          .child(checkBox(viewed, t))))
         .child(div().flex_1().min_w(0).truncate().text_color(viewed || f.generated ? t.dim : t.foreground).child(name))
         .when(f.added, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(L("追加", "Added"))))
         .when(f.deleted, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(L("削除", "Deleted"))))
@@ -3157,8 +3238,11 @@ export default class PrReview extends View {
     const heading = (label, tip) => div().flex_none().px(6).pt(10).pb(2).text_size(11).font_medium().text_color(t.muted).tooltip(tip).child(label);
     // Over the diff: a third of the height at most, and less, to its heading and a line, before the diff is short of its own (`center`).
     return v_flex().flex_none().min_h(0).when(!over, (el) => el.w(this.widths.files)).when(over, (el) => el.max_h("30%").min_h(this.filesMin ?? FILES_MIN).flex_shrink(1000).border_b(1).border_color(t.border))
-      .child(h_flex().h(28).flex_none().px(12).gap(8).items_center().text_size(11).text_color(t.muted).border_b(1).border_color(t.border)
-        .child(div().tooltip(L("GitHub の Viewed の印", "GitHub's Viewed marks")).child(`${L("確認済み", "Viewed")} ${read} / ${this.files.length}`)))
+      .child(h_flex().h(28).flex_none().pl(12).pr(6).gap(2).items_center().text_size(11).text_color(t.muted).border_b(1).border_color(t.border)
+        .child(marks ? div().flex_1().min_w(0).truncate().tooltip(L("GitHub の Viewed の印", "GitHub's Viewed marks")).child(`${L("確認済み", "Viewed")} ${read} / ${this.files.length}`)
+          : div().flex_1().min_w(0).truncate().child(L(`ファイル ${this.files.length}`, `${this.files.length} file${this.files.length === 1 ? "" : "s"}`)))
+        .when(this.sinceReview(), (el) => el.child(chip("part-since", L("前回以降", "Since"), withKey(L("前回の自分のレビューのあとに変わったところだけを見る", "Only what changed since your last review"), "since-review"), since, (cx) => this.showPart({ commit: null }, cx))))
+        .when((this.detail?.commits.length ?? 0) > 1, (el) => el.child(chip("part-commits", L("コミット", "Commits"), withKey(L("コミットを 1 つずつ見る", "One commit at a time"), "next-commit"), !marks, (cx) => this.stepCommit(1, cx)))))
       .child(v_flex().id("files-scroll").flex_1().min_h(0).p(4).overflow_y_scrollbar()
         .children(tree.map((x, i) => (x.dir ? dirRow(x, i) : fileRow(x.file, i, x.depth, false))))
         .when(testCount > 0, (el) => el
@@ -3362,12 +3446,12 @@ export default class PrReview extends View {
       .when(Boolean(previewKind(f)), (el) => el.child(button("file-preview", this.view === "preview" ? L("差分に戻る", "Back to diff") : L("プレビュー", "Preview"), L("Markdown を表示して、表示の上でコメントする", "Show the Markdown and comment on what it shows"), this.view === "preview", (_e, cx) => { togglePreview(this); this.keepUnsent(); cx.notify(); })))
       .when(isGoTest(f.path), (el) => el.child(button("file-tests", this.view === "tests" ? L("差分に戻る", "Back to diff") : L("ケース一覧", "Cases"), L("このテストファイルを、ケースの一覧で見る（変わったケースに印）", "See this test file as a list of its cases (changed ones marked)"), this.view === "tests", (_e, cx) => { this.toggleTests("file"); cx.notify(); })))
       .when(this.view !== "preview" && this.view !== "tests" && this.twoFit(f), (el) => el.child(button("file-split", keyed(this.split ? L("1 列にする", "Unified") : L("左右に並べる", "Split"), "split"), withKey(L("変更前と変更後を、左右に並べるか 1 列で見るか", "See before and after side by side, or unified"), "split"), this.split, (_e, cx) => { this.setSplit(!this.split); cx.notify(); })))
-      .child(h_flex().id("file-viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(!this.part?.commit, (el) => el.child(h_flex().id("file-viewed").flex_none().h(22).px(8).gap(6).items_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(withKey(viewed ? L("確認済みの印を外す（GitHub の Viewed）", "Unmark as viewed (GitHub's Viewed)") : L("確認済みにして、次のファイルへ（GitHub の Viewed）", "Mark as viewed and go to the next file (GitHub's Viewed)"), "viewed"))
         .on_click((_e, cx) => { this.toggleViewed(f, cx); cx.notify(); })
         .child(checkBox(viewed, t))
         .child(div().text_color(viewed ? t.ansi2 : t.muted).child(L("確認済み", "Viewed")))
-        .when(Boolean(keyOf("viewed")), (el) => el.child(div().text_size(11).opacity(0.7).text_color(viewed ? t.ansi2 : t.muted).child(keyOf("viewed")))))
+        .when(Boolean(keyOf("viewed")), (el) => el.child(div().text_size(11).opacity(0.7).text_color(viewed ? t.ansi2 : t.muted).child(keyOf("viewed"))))))
       // Every key of the review screen, as keys.json has them now.
       .child(div().id("file-keys").flex_none().h(22).px(6).flex().items_center().rounded(4).text_size(11).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip([...KEY_HELP.filter(([c]) => keyOf(c)).map(([c, ja, en]) => `${keysOf(c).join(" / ")}　${L(ja, en)}`), "", ...MOUSE_HELP.map(([ja, en]) => L(ja, en))].join("\n"))
@@ -3756,8 +3840,9 @@ export default class PrReview extends View {
         .child(div().child(`${L("担当", "Assignees")}: ${pr.assignees.join(", ") || L("なし", "none")}`))
         .child(h_flex().gap(6).flex_wrap().child(div().child(`${L("ラベル", "Labels")}:`)).children(pr.labels.length ? pr.labels.map((l) => div().px(6).rounded(8).bg(l.color + "40").text_color(t.foreground).child(l.name)) : [div().child(L("なし", "none"))]))))
       .child(this.section(t, "body", L("本文", "Description"), null, () => shownText(d.body, 12000) ? this.bodyView(t, pr, shownText(d.body, 12000)) : div().text_color(t.dim).child(L("本文はありません。", "No description."))))
-      .child(this.section(t, "commits", L("コミット", "Commits"), d.commits.length, () => v_flex().gap(4).children(d.commits.map((c) => h_flex().gap(8)
-        .child(div().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(t.dim).child(c.oid))
+      .child(this.section(t, "commits", L("コミット", "Commits"), d.commits.length, () => v_flex().gap(4).children(d.commits.map((c, i) => h_flex().id(`commit-${i}`).gap(8).rounded(R.sm).cursor_pointer().hover((s) => s.bg(t.hover)).when(this.part?.commit?.oid === c.oid, (el) => el.bg(t.selected))
+        .tooltip(L("このコミットの差分だけを見る", "See this commit's changes only")).on_click((_e, cx) => { this.showPart({ commit: c }, cx); cx.notify(); })
+        .child(div().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(t.dim).child(c.oid.slice(0, 7)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.title))))))
       .child(this.section(t, "reviews", L("レビュー", "Reviews"), d.reviews.length, () => v_flex().gap(8)
         .children(d.reviews.map((r, i) => entry(`r${i}`, r.user, r.state.toLowerCase().replace("_", " "), r.body, r.state === "APPROVED" ? t.ansi2 : r.state === "CHANGES_REQUESTED" ? t.ansi1 : t.muted)))
@@ -3864,6 +3949,7 @@ export default class PrReview extends View {
         .child(div().min_w(0).truncate().child(L("この PR は、開いたあとに更新されています。表示しているのは更新前の差分です。", "This pull request was updated after you opened it. The diff shown is the one before.")))
         .child(div().id("pr-again").flex_none().h(22).px(8).flex().items_center().rounded(R.sm).border(1).border_color(t.border).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { this.pick({ ...pr, sha: pr.latest }, cx, this.current()?.path); }).child(L("読み直す", "Load it")))))
+      .when(Boolean(this.part), (e) => e.child(this.partBar(t)))
       // A plain row: its panes fill its height (h_flex would centre them and let the diff collapse).
       .child(div().id("pr-panes").flex().flex_1().flex_grow(part).when(yields || few, (e) => e.flex_basis(few ? 220 : 300)).min_h(0).when(!over, (e) => e.flex_row()).when(over, (e) => e.flex_col())
         .on_size_change((size, cx) => {

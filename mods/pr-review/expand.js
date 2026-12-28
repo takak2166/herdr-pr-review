@@ -16,7 +16,9 @@ export const expandable = (file) => !file.added && !file.deleted && file.rows.so
 /** Reads `file`'s head lines into `file.full`, adds the row after its last hunk, and shows every gap
  *  of a single line at once: a header in place of one line hides nothing worth hiding. */
 export async function readFull(pr, file) {
-  const lines = (await fileAt(pr, file.path)).split("\n");
+  // (A part's file is read as it was at the part's end: part.js.)
+  const { sha, path } = file.at ?? { sha: pr.sha, path: file.path };
+  const lines = (await fileAt({ ...pr, sha }, path)).split("\n");
   if (lines.at(-1) === "") lines.pop();
   for (const r of file.rows) {
     const m = r.kind === "@" ? /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(r.text) : null;

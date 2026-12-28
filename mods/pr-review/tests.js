@@ -93,8 +93,8 @@ export function ensureTests(v, cx) {
 // What the pull request does to the tests: `groups`, its test files read at its merge base and at its
 // head, compared; `gaps`, the functions it changes whose tests it doesn't (see readGaps).
 async function readChanges(v, pr) {
-  const files = v.files.filter((f) => isGoTest(f.path) || isGoTest(f.from));
-  const srcs = v.files.filter((f) => f.path.endsWith(".go") && !isGoTest(f.path) && !f.generated && !f.deleted);
+  const files = v.whole.filter((f) => isGoTest(f.path) || isGoTest(f.from));
+  const srcs = v.whole.filter((f) => f.path.endsWith(".go") && !isGoTest(f.path) && !f.generated && !f.deleted);
   if (!files.length && !srcs.length) return { groups: [], gaps: [], note: null };
   const dir = await cloneOf(pr);
   if (dir) await ensureCommit(dir, pr);

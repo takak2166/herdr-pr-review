@@ -406,7 +406,7 @@ const KEY_HELP = [
   ["next-commit", "次のコミット", "Next commit"], ["prev-commit", "前のコミット", "Previous commit"], ["since-review", "前回のレビュー以降", "Since your review"],
   ["next", "次の PR", "Next pull request"], ["prev", "前の PR", "Previous pull request"],
   ["viewed", "確認済み", "Viewed"], ["split", "左右に並べる・1 列", "Split or unified"],
-  ["press-research", "下調べ", "Research"], ["fold-list", "PR 一覧を畳む・広げる", "Fold or open the list"], ["info", "情報", "Details"], ["send", "レビューを送信", "Submit review"],
+  ["press-research", "下調べ", "Research"], ["ask-lines", "選んだ行について聞く", "Ask about the selection"], ["fold-list", "PR 一覧を畳む・広げる", "Fold or open the list"], ["info", "情報", "Details"], ["send", "レビューを送信", "Submit review"],
   ["refresh", "取り直す", "Refresh"], ["find", "検索", "Find"], ["code", "コード", "Code"],
   ["definition", "定義へ", "Go to definition"], ["references", "参照", "References"], ["back", "戻る", "Back"], ["forward", "進む", "Forward"],
 ];
@@ -456,6 +456,8 @@ export default class PrReview extends View {
     this.listAt = null;
     this.side = null;
     this.askOpen = false;
+    // The lines the next question is about (selLines), taken from the selection by "Ask" on it.
+    this.askLines = [];
     this.open = { body: true };
     this.picked = null;
     this.detail = null;
@@ -661,6 +663,7 @@ export default class PrReview extends View {
     // `preview-line-12`: in the preview, what line 12 of the file shows, as if it were pressed.
     else if (c.startsWith("preview-line-")) pickLine(this, Number(c.slice(13)));
     else if (c === "copy") this.copySel(cx);
+    else if (c === "ask-lines") this.askSel();
     else if (c === "references") this.goReferences(cx);
     // `search-<text>`: as typing <text> in the search box (for scripts).
     else if (c.startsWith("search-")) this.search.set_value(c.slice(7));
@@ -1014,6 +1017,7 @@ export default class PrReview extends View {
   // Opens a pull request, at its file `file` when it has it, else at the first one not viewed.
   pick(pr, cx, file = null) {
     this.keepUnsent();
+    this.askLines = [];
     if (this.picked) this.summaries[this.picked.url] = this.reviewBody.value();
     this.reviewBody.set_value(this.summaries[pr.url] ?? "");
     this.cols = [this.newCol()];
@@ -2524,6 +2528,36 @@ export default class PrReview extends View {
     return lines.join("\n");
   }
 
+  // The lines the selection touches, whole, to ask about: `{ at, note, code }`, where they are and what they say.
+  selLines() {
+    const r = this.selRange();
+    if (!r) return null;
+    // One that ends before a line's first character doesn't touch that line.
+    const last = r.b.col === 0 ? r.b.row - 1 : r.b.row, rows = [];
+    for (let i = r.a.row; i <= last; i++) {
+      if (this.selLineText(r.side, i) == null) continue;
+      const row = this.rows[i];
+      rows.push(r.side === "code" ? { kind: " ", number: i + 1, text: this.code.rows[i].text } : r.side === "one" ? row : r.side === "l" ? { ...row.left, number: row.left.kind === "-" ? row.left.number : row.left.old } : row.right);
+    }
+    if (!rows.length) return null;
+    // Removed lines among others are told by their marks; the numbers are then those of the others.
+    const code = this.view === "code", now = rows.filter((x) => x.kind !== "-"), before = r.side === "l" || !now.length, of = before ? rows : now;
+    const path = code ? this.code.path : before && this.current().from ? this.current().from : this.current().path, marked = r.side === "one" && rows.some((x) => x.kind !== " ");
+    const from = of[0].number, to = of.at(-1).number, text = rows.map((x) => (marked ? x.kind : "") + x.text).join("\n");
+    const fence = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+    return { at: `${path}:${from}${to === from ? "" : `-${to}`}`, note: [before ? L("変更前", "before the change") : null, this.part?.commit && !code ? L(`コミット ${this.part.commit.oid.slice(0, 7)} の時点`, `at commit ${this.part.commit.oid.slice(0, 7)}`) : null].filter(Boolean).join(L("、", ", ")),
+      code: `${fence}${marked ? "diff" : /\.(\w+)$/.exec(path)?.[1] ?? ""}\n${text}\n${fence}` };
+  }
+
+  // "Ask" on the selection: its lines go with the next question, whose box opens. Another selection's join them.
+  askSel() {
+    const lines = this.selLines();
+    if (!lines) { notify({ title: L("聞く行が選ばれていません", "No lines selected to ask about"), body: L("差分かコードの文字をドラッグして選んでください。", "Drag over text in the diff or the code to select it."), level: "info" }); return; }
+    if (!this.askLines.some((x) => x.at === lines.at && x.code === lines.code)) this.askLines.push(lines);
+    if (!this.askOpen) this.pressAsk();
+    this.askInput.focus();
+  }
+
   // What Cmd+C copies: the text selected in the preview while it is shown, else in the diff or the code.
   copyText() {
     return (this.view === "preview" && this.preview?.copy) || this.selText();
@@ -2888,6 +2922,8 @@ export default class PrReview extends View {
 
   ask(preset, cx) {
     const pr = this.picked;
+    const text = [...this.askLines.map((x) => `${x.at}${x.note ? L(`（${x.note}）`, ` (${x.note})`) : ""}\n${x.code}`), preset.ask].join("\n\n");
+    this.askLines = [];
     const name = `${pr.repoName}#${pr.number}${CHAT_SUFFIX}`;
     const tab = this.chatTab(pr);
     this.askOpen = false;
@@ -2899,7 +2935,7 @@ export default class PrReview extends View {
       const its = panes().filter((p) => p.tab === tab.id && p.terminal), terminal = (its.find((p) => p.status) ?? its[0])?.terminal;
       if (!terminal) { notify({ title: L("質問を送れませんでした", "Could not send the question"), body: L(`${tab.name} のタブに端末が見つかりません。`, `The ${tab.name} tab has no terminal.`), level: "warning" }); return; }
       cx.spawn(async () => {
-        const r = await hc(["send", terminal, preset.ask]);
+        const r = await hc(["send", terminal, text]);
         if (r.code !== 0) notify({ title: L("質問を送れませんでした", "Could not send the question"), body: (r.stderr.trim().split("\n")[0] || `exit ${r.code}`).slice(0, 200), level: "warning" });
       });
       return;
@@ -2907,8 +2943,8 @@ export default class PrReview extends View {
     cx.spawn(async () => {
       const folder = (await cloneOf(pr)) ?? home();
       const task = L(
-        `${preset.ask}\n\nPR: ${pr.url}\n題: ${pr.title}\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、GitHub への投稿（コメント・レビュー・マージ）はしないでください。まず gh pr view と gh pr diff で内容を確かめてください。`,
-        `${preset.ask}\n\nPR: ${pr.url}\nTitle: ${pr.title}\n\nOnly read: don't switch branches, change files, or post to GitHub (comments, reviews, merges). Start with gh pr view and gh pr diff.`);
+        `${text}\n\nPR: ${pr.url}\n題: ${pr.title}\n\n読み取りだけで進めてください。ブランチの切り替え、ファイルの変更、GitHub への投稿（コメント・レビュー・マージ）はしないでください。まず gh pr view と gh pr diff で内容を確かめてください。`,
+        `${text}\n\nPR: ${pr.url}\nTitle: ${pr.title}\n\nOnly read: don't switch branches, change files, or post to GitHub (comments, reviews, merges). Start with gh pr view and gh pr diff.`);
       this.askedAt[name] = Date.now();
       run("tab.new", { name, folder, argv: this.agentArgv(), task });
     });
@@ -3098,6 +3134,10 @@ export default class PrReview extends View {
           .child(L("GitHub で開く", "Open on GitHub")).child(svg("mods/pr-review/icons/external-link.svg").size(12).flex_none())))
       // The questions to start with, and a box to ask anything (Enter sends), on a line of its own where there is no room beside them.
       .when(this.askOpen, (el) => el.child(h_flex().gap(6).items_center().flex_wrap().pt(2).text_size(12)
+        .children(this.askLines.map((x, i) => h_flex().id(`ask-lines-${i}`).flex_none().max_w(280).h(24).pl(8).pr(4).gap(4).items_center().rounded(R.sm).bg(t.selection).text_color(t.foreground).tooltip(`${x.at}${x.note ? ` ${x.note}` : ""}`)
+          .child(div().min_w(0).truncate().child(x.at.split("/").pop()))
+          .child(div().id(`ask-drop-${i}`).size(16).flex_none().flex().items_center().justify_center().rounded(R.sm).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(L("この行を外す", "Leave these lines out"))
+            .on_click((_e, cx) => { this.askLines.splice(i, 1); cx.notify(); }).child(ico("x", 12, t.muted)))))
         .children(this.prompts().map((p, i) => div().id(`ask-${i}`).flex_none().px(8).h(24).flex().items_center().rounded(R.sm).bg(t.raised).text_color(t.foreground)
           .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(p.ask).on_click((_e, cx) => this.ask(p, cx)).child(p.label)))
         .child(this.inputBox("ask-box", this.askInput, L(`${agent.name} に聞く（Enter で送る）`, `Ask ${agent.name} (Enter sends)`), t).flex_basis(200))));
@@ -3467,17 +3507,20 @@ export default class PrReview extends View {
     return this.selRange() ? h_flex().flex_1().min_w(min).child(this.selChip(t, false).flex_shrink(1).min_w(0)) : path;
   }
 
-  // While text is selected: how much, and a button that copies it (as Cmd+C does). A `narrow` bar (the file's, when not
+  // While text is selected: how much, a button that copies it (as Cmd+C does), and one that asks about its lines. A `narrow` bar (the file's, when not
   // told) has it in the path's place.
   selChip(t, narrow = this.barNarrow()) {
     const text = narrow ? "" : this.selText();
     if (!text) return div();
-    return h_flex().id("sel-copy").flex_none().h(22).px(8).gap(6).items_center().rounded(R.sm).bg(t.selection).text_size(12).text_color(t.foreground)
-      .cursor_pointer().hover((s) => s.opacity(0.85)).tooltip(L("選んだ文字をコピー（⌘C）", "Copy the selected text (⌘C)"))
+    const part = (id, tip, go) => h_flex().id(id).h(22).px(8).gap(6).items_center().rounded(R.sm).bg(t.selection).text_size(12).text_color(t.foreground)
+      .cursor_pointer().hover((s) => s.opacity(0.85)).tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { this.copySel(cx); cx.notify(); })
-      .child(div().min_w(0).truncate().child(L(`${text.split("\n").length} 行を選択中`, `${text.split("\n").length} lines selected`)))
-      .child(div().flex_none().font_medium().child(L("コピー", "Copy")));
+      .on_click((_e, cx) => { go(cx); cx.notify(); });
+    return h_flex().flex_none().gap(2)
+      .child(part("sel-copy", L("選んだ文字をコピー（⌘C）", "Copy the selected text (⌘C)"), (cx) => this.copySel(cx)).min_w(0)
+        .child(div().min_w(0).truncate().child(L(`${text.split("\n").length} 行を選択中`, `${text.split("\n").length} lines selected`)))
+        .child(div().flex_none().font_medium().child(L("コピー", "Copy"))))
+      .child(part("sel-ask", withKey(L("選んだ行を付けて、エージェントに聞く", "Ask the agent about the selected lines"), "ask-lines"), () => this.askSel()).flex_none().font_medium().child(L("聞く", "Ask")));
   }
 
   // The line between two panes: drag it to resize the pane it belongs to, double-click for the usual width.

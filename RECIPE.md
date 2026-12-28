@@ -91,7 +91,8 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   author; `review:required|approved|changes`, `is:draft`, `ci:failing|passing`, `author:`, `repo:`.
 - **Diff**: hover a line and its `+` shows; click it to comment; drag from a `+` across lines of the
   same side and hunk for a multi-line comment (Shift-click widens too). Click a name to mark every
-  whole use of it. Drag over text to select it (I-beam pointer); Cmd+C or the bar's `Copy`.
+  whole use of it. Drag over text to select it (I-beam pointer); Cmd+C or the bar's `Copy`;
+  `Ask` beside it opens the question box with those lines.
 - **Newest commit**: the list may be minutes old, so opening a pull request asks for its head commit along
   with the diff, and code, research and comments go with that commit. A later reading of the list that finds
   another head keeps the diff shown and puts a line above it (`この PR は、開いたあとに更新されています`) with
@@ -237,6 +238,9 @@ UI text, the terminal font for code. Radii 4 / 8, a 4px grid, line icons.
   instructions in the first message) and shows the right pane; with a session already there, the pane
   opens on it and the question is sent into it (`hc send`, which waits for an unsent draft), as long as its agent
   still runs: a tab whose agent has exited is a shell, so a new session starts instead. `pr-review.ask-<n>` asks the nth chip's question.
+  `Ask` on a selection (`pr-review.ask-lines`) adds the lines it touches, whole, to the next question, as chips in the
+  question box (an `x` leaves one out); several selections go together. They are sent before the question, each as
+  `path:10-14` and a code block, a `diff` one when removed or added lines are among them.
 - **Research** (`下調べ` in the header, or `pr-review.research`): the agent picked, only reading, with the model and effort from
   `config.json`'s `research.<agent>` (Claude Code: `claude -p`, Read / Grep / Glob only, default `opus` /
   `high`; Codex: `codex exec --sandbox read-only --output-schema`; Cursor: `agent -p --mode ask`; the last

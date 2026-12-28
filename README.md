@@ -13,7 +13,7 @@ A [Herdr](https://herdr.dev) layout for reviewing GitHub pull requests. [日本�
 - Research: a coding agent (Claude Code, Codex or Cursor) reads the pull request first and points at code that disagrees with the description, a design document or ADR (also one the description links to in another repository), and at choices whose reason is written nowhere, each ranked must, should or nit; a click turns one into a line-comment draft (on your own pull request, a note of what to explain, or a comment ready to post pointing reviewers at what a design document or ADR explains); copy one or all, each with its file and line
 - `Details` shows the description with its uploaded pictures (screenshots in a Before / After table too) where they are written; a press opens one in the Mac's viewer
 - Your own pull requests: `Merge` from the review screen (squash where the repository allows it; a GitHub stack with `gh stack merge` from the bottom up), and `Run CI again` for the failed jobs of failed GitHub Actions runs
-- Ask a coding agent (Claude Code, Codex, Cursor or another Herdr knows) about the pull request in a pane on the right; the agent is picked at the list's foot
+- Ask a coding agent (Claude Code, Codex, Cursor or another Herdr knows) about the pull request in a pane on the right, or about the lines you select in the diff or the code, sent with their file and line numbers; the agent is picked at the list's foot
 - English and Japanese (follows the Mac's language; switchable)
 
 ![PR Review](preview.png)
@@ -90,6 +90,7 @@ These commands have no key until you give them one in `keys.json`:
 |---|---|
 | `pr-review.next-commit` / `pr-review.prev-commit` | Next / previous commit's changes |
 | `pr-review.since-review` | What changed since your last review (again: the whole pull request) |
+| `pr-review.ask-lines` | Ask the agent about the selected lines |
 
 ## Your own tabs and questions
 
